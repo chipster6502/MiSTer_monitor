@@ -50,6 +50,14 @@ try:
 except Exception as _ra_e:
     _RA_AVAILABLE = False
     print(f"ℹ️ ra_status not loaded ({_ra_e}); /status/retroachievements disabled")
+
+# Game manuals (optional sibling module): same fallback as above.
+try:
+    from manuals import get_manual_info, get_manual_page
+    _MANUALS_AVAILABLE = True
+except Exception as _man_e:
+    _MANUALS_AVAILABLE = False
+    print(f"ℹ️ manuals not loaded ({_man_e}); /manuals/* disabled")
 import queue
 
 def _load_names_txt():
@@ -661,6 +669,12 @@ def _commit_state(core, game, game_path, is_arcade, event, core_raw='', game_sys
             _state[media + '_seq'] = seq_now
     print(f"✅ State committed (seq={seq_now}, {event}): core='{core}' game='{game}' arcade={is_arcade}")
     return True
+
+def _manuals_snapshot():
+    """The identity fields manuals.py needs, read under the state lock."""
+    with _state_lock:
+        return {k: _state[k] for k in ('seq', 'core', 'game_system', 'game',
+                                       'game_path', 'is_arcade')}
 
 # --- Background watcher thread: monitors /tmp/ files via inotifywait -------
 _WATCHED_FILES = [
@@ -2791,6 +2805,7 @@ PUBLIC_ENDPOINTS = [
     ('/media/artwork',            'Artwork for the loaded game, from the installed pack'),
     ('/media/snap',               'Screenshot for the loaded game, from the installed pack'),
     ('/media/title',              'Title screen for the loaded game, from the installed pack'),
+    ('/manuals/info',             'Manual for the loaded game (pages, title, last page read on the TV)'),
     ('/firmware/manifest',        'Display firmware shipped with this server (version and per-board images)'),
 ]
 
@@ -2884,6 +2899,15 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
             # the MiSTer's SD, so the bytes have to travel. 404 means "no local
             # image" and the firmware falls back to ScreenScraper.
             self.send_pack_media_response(path[len('/media/'):])
+        elif path == '/manuals/info':
+            if _MANUALS_AVAILABLE:
+                self.send_json_response(get_manual_info(_manuals_snapshot()))
+            else:
+                self.send_json_response({'available': False,
+                                         'reason': 'module_unavailable',
+                                         'timestamp': int(time.time())})
+        elif path == '/manuals/page':
+            self.send_manual_page(parsed_path.query)
         elif path == '/firmware/manifest':
             self.send_firmware_manifest()
         elif path.startswith('/firmware/'):
@@ -4610,6 +4634,27 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_manual_page(self, query):
+        """Sends one rendered manual page as JPEG, or a plain-text error."""
+        if not _MANUALS_AVAILABLE:
+            self.send_error_response(503, 'module_unavailable')
+            return
+        from urllib.parse import parse_qs
+        q = {k: v[0] for k, v in parse_qs(query).items()}
+        status, body, ctype, headers = get_manual_page(_manuals_snapshot(), q)
+        if status != 200:
+            self.send_error_response(status, body)
+            return
+        self.send_response(200)
+        self.send_header('Content-type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(body)
+
     def send_text_response(self, data):
         body = str(data).encode('utf-8')
         self.send_response(200)
@@ -4680,6 +4725,7 @@ if __name__ == '__main__':
         print("  /status/retroachievements/event - unlock counter micro-poll")
         print("  /status/retroachievements/achievements - trophy list (?page=N&per=M)")
         print("  /status/snapshot - atomic identity snapshot (?seq=N)")
+        print("  /manuals/page - manual page as JPEG (?n=N&h=H&w=W&q=Q)")
         print("")
         server.serve_forever()
     except Exception as e:
