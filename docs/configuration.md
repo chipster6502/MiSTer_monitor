@@ -317,12 +317,25 @@ weather_city=New York City
 
 ### M5Stack Tab5
 
-The Tab5 is the only board with a speaker.
+The Tab5 is the only board with a boot jingle; it and the M5Stack Core + M5GO Bottom can drive a speaker.
 
 | Key | Default | What it does |
 |---|---|---|
-| `sound` | `true` | `false` silences every tone: the boot jingle and the touch-button beeps. |
+| `sound` | `true` | `false` silences every tone: the boot jingle and the touch-button beeps. On the M5Stack Core it silences the button tones. |
 | `sound_volume` | `128` | Speaker volume, 0–255. |
+
+### M5Stack Core Basic gen.1 + M5GO Bottom
+
+The classic 16 MB Core Basic has no touch controller; its three physical
+buttons A/B/C act as the on-screen PREV / SCAN / NEXT touch buttons, and with
+the M5GO Bottom base the 10 SK6812 LEDs mirror the display state (boot
+rainbow, standby breathing, OTA amber, scan chase, page-transition wipes)
+with the `sound` and `sound_volume` keys above driving the GPIO25 speaker
+(`sound_volume` defaults to `64` on this board, half the Tab5 value, because
+the M5GO Bottom speaker is much louder at 128).
+The 320×240 layout and `SD_card_content/M5StackCore/` artwork are shared with
+the CYD 2.8" boards. See [PORTING.md](PORTING.md#m5stack-core-basic-gen1--m5go-bottom)
+for the button map and build settings.
 
 ### Waveshare ESP32-S3-Touch-LCD-2.8 V2
 
@@ -537,7 +550,7 @@ image through `/update`.
 ## All keys at a glance
 
 Defaults are what the firmware uses when the key is absent. Keys apply to all
-seven boards unless noted.
+eight boards unless noted.
 
 | Section | Key | Default | What it does |
 |---|---|---|---|
@@ -571,7 +584,7 @@ seven boards unless noted.
 | | `kiosk_mode`, `kiosk_hide_delay_ms` | `false`, `5000` | Artwork on the whole panel, footer on tap. |
 | | `standby_screen`, `standby_when_offline`, `standby_offline_min`, `standby_idle_min`, `standby_in_menu`, `standby_menu_delay`, `standby_brightness`, `standby_dim` | `clock`, `true`, `3`, `0`, `false`, `0`, `10`, `100` | See [Standby and clock](#standby-and-clock). |
 | | `timezone`, `ntp_server`, `clock_24h` | blank, `pool.ntp.org`, `true` | The clock. |
-| | `sound`, `sound_volume` | `true`, `128` | **Tab5 only.** |
+| | `sound`, `sound_volume` | `true`, `128` (`64` on M5Stack Core) | **Tab5 and M5Stack Core (speaker) only.** |
 | | `panel_rev` | `v1` | **Guition only.** `v2` for batch 2624 onward. |
 | | `scroll_speed_ms` | `300` | Footer text scroll, ms per character step. Lower is faster. |
 | | `scroll_pause_start_ms`, `scroll_pause_end_ms` | `2000`, `3000` | Pause before a scroll starts and before it resets. |
