@@ -28,14 +28,14 @@ jobs:
 
       - name: Install libraries
         run: |
-          arduino-cli lib install "M5Unified" "M5GFX" "JPEGDEC" "PNGdec" "LovyanGFX" "XPT2046_Touchscreen"
+          arduino-cli lib install "M5Unified" "M5GFX" "JPEGDEC" "PNGdec" "LovyanGFX" "XPT2046_Touchscreen" "Adafruit NeoPixel"
 
       - name: Inject ScreenScraper credentials
         env:
           SS_DEV_ID:   ${{ secrets.SS_DEV_ID }}
           SS_DEV_PASS: ${{ secrets.SS_DEV_PASS }}
         run: |
-          for d in mister_monitor_Tab5 mister_monitor_Guition10inch mister_monitor_CYD28R_ILI9341 mister_monitor_CYD28R_ST7789 mister_monitor_CYD35C mister_monitor_CYD35R mister_monitor_Waveshare28; do
+          for d in mister_monitor_Tab5 mister_monitor_Guition10inch mister_monitor_CYD28R_ILI9341 mister_monitor_CYD28R_ST7789 mister_monitor_CYD35C mister_monitor_CYD35R mister_monitor_Waveshare28 mister_monitor_M5StackCore; do
             printf '#pragma once\n#define SS_DEV_ID_EMBEDDED   "%s"\n#define SS_DEV_PASS_EMBEDDED "%s"\n' \
               "$SS_DEV_ID" "$SS_DEV_PASS" > "$d/ss_credentials.h"
           done
@@ -104,6 +104,16 @@ jobs:
             --output-dir build/waveshare28 \
             mister_monitor_Waveshare28
 
+      # M5Stack Core Basic gen.1 with an M5GO Bottom. The sketch folder carries
+      # partitions.csv (two 3 MB app slots), so PartitionScheme=custom hands
+      # the partition table to the sketch instead of the board menu.
+      - name: Compile M5Stack Core
+        run: |
+          arduino-cli compile \
+            --fqbn "esp32:esp32:m5stack_core:FlashSize=16M,PartitionScheme=custom,FlashMode=qio" \
+            --output-dir build/m5stack_core \
+            mister_monitor_M5StackCore
+
       - name: Collect binaries
         run: |
           mkdir -p dist
@@ -115,6 +125,7 @@ jobs:
           cp build/cyd35c/mister_monitor_CYD35C.ino.merged.bin dist/mister_monitor_cyd35c.bin
           cp build/cyd35r/mister_monitor_CYD35R.ino.merged.bin dist/mister_monitor_cyd35r.bin
           cp build/waveshare28/mister_monitor_Waveshare28.ino.merged.bin dist/mister_monitor_waveshare28.bin
+          cp build/m5stack_core/mister_monitor_M5StackCore.ino.merged.bin dist/mister_monitor_m5stack_core.bin
 
       # The app-only images are what the displays fetch over the air. They go
       # to the Downloader DB next to the server, with a manifest the display
@@ -130,6 +141,7 @@ jobs:
           cp build/cyd35c/mister_monitor_CYD35C.ino.bin                  dist/ota/cyd35c.bin
           cp build/cyd35r/mister_monitor_CYD35R.ino.bin                  dist/ota/cyd35r.bin
           cp build/waveshare28/mister_monitor_Waveshare28.ino.bin        dist/ota/waveshare28.bin
+          cp build/m5stack_core/mister_monitor_M5StackCore.ino.bin        dist/ota/m5stack_core.bin
           python3 - <<'EOF'
           import hashlib, json, os
           version = os.environ["GITHUB_REF_NAME"].lstrip("v")
@@ -185,7 +197,7 @@ jobs:
           body: |
             ### New
 
-            - **Firmware updates over WiFi, served by the MiSTer.** Every release now ships the display firmware through the Downloader, next to the server, so the MiSTer always holds the build that matches it. When the display sees a newer version for its board it shows `UPDATE TO x.y.z — TAP TO INSTALL` for a few seconds: tap it, and the display downloads the image, shows the progress and restarts by itself. If the banner passes, the version panel on the main screen stays orange; tap the main screen to bring the banner back. `ota_auto=true` in the new `[update]` section installs without a tap, and `http://<display-ip>:8080/update` offers the same from a browser and can install a `.bin` from your computer as well. The image goes to the spare app slot and is verified before the display switches to it, so a download that stops halfway or arrives damaged never starts and the running version stays in place. On all seven boards.
+            - **Firmware updates over WiFi, served by the MiSTer.** Every release now ships the display firmware through the Downloader, next to the server, so the MiSTer always holds the build that matches it. When the display sees a newer version for its board it shows `UPDATE TO x.y.z — TAP TO INSTALL` for a few seconds: tap it, and the display downloads the image, shows the progress and restarts by itself. If the banner passes, the version panel on the main screen stays orange; tap the main screen to bring the banner back. `ota_auto=true` in the new `[update]` section installs without a tap, and `http://<display-ip>:8080/update` offers the same from a browser and can install a `.bin` from your computer as well. The image goes to the spare app slot and is verified before the display switches to it, so a download that stops halfway or arrives damaged never starts and the running version stays in place. On all eight boards.
             - **Screenshots and title screens from the artwork packs.** The [MiSTer Artwork Pack](https://github.com/chipster6502/MiSTer_artwork_pack) now has a *Screenshots* and a *Title Screens* pack for its 39 systems, and the display uses them wherever `screenshot` or `titlescreen` comes up in `game_media_order` or `arcade_media_order`. The packs on the MiSTer are walked in that order before any ScreenScraper request, so with the default order a game the Box Art pack does not cover shows its pack screenshot at once.
             - **Screenshots are drawn pixel for pixel.** Screenshots and title screens, from the packs or from ScreenScraper, now reach the display as they are stored, almost always a PNG at its native size, instead of a resized JPEG, so pixel art keeps its edges. `screenshot_scaling` in `[images]` chooses how they fill the display area: `fill`, the default, always fills it with a sharp scale; `integer` grows them only by whole multiples, every pixel square. Box art is not affected.
             - **`image_mode=cycle`** stays on the game and alternates its screenshot, title screen and box every `core_image_timeout`, all three from the packs on the MiSTer; kinds a pack does not have are skipped. By Rick van Soest.
@@ -227,6 +239,7 @@ jobs:
           printf '{ "name": "MiSTer Monitor (CYD 3.5-inch capacitive)", "version": "%s", "builds": [ { "chipFamily": "ESP32", "parts": [ { "path": "mister_monitor_cyd35c.bin", "offset": 0 } ] } ] }\n' "$VER" > site/flasher/manifest-cyd35c.json
           printf '{ "name": "MiSTer Monitor (CYD 3.5-inch resistive)", "version": "%s", "builds": [ { "chipFamily": "ESP32", "parts": [ { "path": "mister_monitor_cyd35r.bin", "offset": 0 } ] } ] }\n' "$VER" > site/flasher/manifest-cyd35r.json
           printf '{ "name": "MiSTer Monitor (Waveshare 2.8-inch)", "version": "%s", "builds": [ { "chipFamily": "ESP32-S3", "parts": [ { "path": "mister_monitor_waveshare28.bin", "offset": 0 } ] } ] }\n' "$VER" > site/flasher/manifest-waveshare28.json
+          printf '{ "name": "MiSTer Monitor (M5Stack Core)", "version": "%s", "builds": [ { "chipFamily": "ESP32", "parts": [ { "path": "mister_monitor_m5stack_core.bin", "offset": 0 } ] } ] }\n' "$VER" > site/flasher/manifest-m5stack-core.json
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

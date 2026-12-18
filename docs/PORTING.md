@@ -84,6 +84,7 @@ JPEG handling, ScreenScraper integration — stays as-is.
 | 8048S050C-I (5") | ESP32-S3 | 800x480 ST7262 RGB | GT911 cap. | Tab5 | Planned |
 | Guition JC8012P4A1C (10.1") | ESP32-P4 + C6 | 800x1280 IPS MIPI-DSI | GSL3680 cap. | Tab5 | Stable |
 | Waveshare ESP32-S3-Touch-LCD-2.8 V2 | ESP32-S3 | 320x240 ST7789 | CST3530 cap. | CYD28R_ST7789 | Beta (touch untested) |
+| M5Stack Core Basic gen.1 + M5GO Bottom | ESP32 | 320x240 ILI9342C | 3 physical buttons A/B/C | CYD28R_ILI9341 | Beta (untested) |
 
 ## Build settings
 
@@ -193,3 +194,33 @@ As an arduino-cli FQBN, the one the release workflow uses:
 ```
 esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
 ```
+
+### M5Stack Core Basic gen.1 + M5GO Bottom
+
+The classic M5Stack Core Basic (black case, ESP32-D0WDQ6, 16 MB flash, no
+PSRAM) on the M5GO Bottom base, whose second-generation Core (Core2/CoreS3)
+has a touch panel this one does not. `board_hal.h` adds LovyanGFX ILI9342C on
+VSPI (the SD card shares the bus, CS 4), maps the three physical buttons
+A/B/C (GPIO39/38/37, active low) to synthetic touches, and drives the 10
+SK6812 LEDs on GPIO15 (Adafruit NeoPixel) and the GPIO25 speaker with their
+own LEDC channel. The IPS/non-IPS panel revision is sampled on the reset line
+the way M5GFX does. `FIRMWARE_BOARD_ID` is `m5stack_core`.
+
+Arduino IDE → Tools (esp32 board package 3.3.12):
+
+- Board: `M5Core`
+- Flash Size: `16MB (128Mb)`
+- Partition Scheme: `Custom` — the sketch folder's `partitions.csv` provides
+  two 3 MB app slots for the over-the-air updater
+- Flash Mode: `QIO`
+- PSRAM: `Disabled`
+- Libraries: `LovyanGFX`, `Adafruit NeoPixel`, `JPEGDEC`, `PNGdec`
+
+As an arduino-cli FQBN, the one the release workflow uses:
+
+```
+esp32:esp32:m5stack_core:FlashSize=16M,PartitionScheme=custom,FlashMode=qio
+```
+
+The flasher image is written at `0x0` (merged 16 MB image); the OTA image is
+the app-only `.ino.bin`.
