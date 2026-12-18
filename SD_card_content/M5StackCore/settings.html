@@ -267,7 +267,7 @@ const GROUPS = [
    d:"Switching this off also removes this page; turning it back on needs the SD card in a PC.", warn:1},
   {k:"web_password", t:"pass", def:"", l:"Web interface password", d:"Username ‘admin’. Blank = no password."},
   {k:"sound", t:"bool", def:true, opt:1, l:"Sound", d:"Tab5 and M5Stack Core (speaker) only: button beeps."},
-  {k:"sound_volume", t:"int", slider:1, min:0, max:255, def:64, opt:1, l:"Speaker volume"},
+  {k:"sound_volume", t:"int", slider:1, min:0, max:255, def:24, opt:1, l:"Speaker volume"},
   {k:"panel_rev", t:"enum", def:"v1", opt:1, o:{v1:"v1", v2:"v2"}, l:"Panel revision",
    d:"Guition 10.1 only: v2 from batch 2624 onward. Horizontal colour banding means the wrong one is set."},
   {k:"debug", t:"bool", def:false, l:"Debug output (serial)"},

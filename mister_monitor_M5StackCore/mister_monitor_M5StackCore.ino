@@ -5781,19 +5781,24 @@ void drawMisterLogoRightPanel() {
  * Each button has a distinct tone for better UX
  */
 
-// PREV button sound - lower pitch (800 Hz)
+// PREV button sound - two soft falling notes (C5 -> G4)
 void playPrevButtonSound() {
-  Board.Speaker.tone(800, 80);
+  static const BoardSpeaker::Note notes[] = {{523, 35}, {392, 55}};
+  Board.Speaker.play(notes, 2);
   Serial.println("PREV sound");
 }
 
+// SCAN button sound - two soft equal notes (D5 -> D5, "ti-ti")
 void playScanButtonSound() {
-  Board.Speaker.tone(1200, 80);
+  static const BoardSpeaker::Note notes[] = {{587, 35}, {587, 55}};
+  Board.Speaker.play(notes, 2);
   Serial.println("SCAN sound");
 }
 
+// NEXT button sound - two soft rising notes (E5 -> G5, "ti-di")
 void playNextButtonSound() {
-  Board.Speaker.tone(1600, 80);
+  static const BoardSpeaker::Note notes[] = {{659, 35}, {784, 55}};
+  Board.Speaker.play(notes, 2);
   Serial.println("NEXT sound");
 }
 

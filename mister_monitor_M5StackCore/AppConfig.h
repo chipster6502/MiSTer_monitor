@@ -172,8 +172,8 @@ struct AppConfig {
 
   // --- Sound (M5GO Bottom speaker) --------------------------------------------
   bool   soundEnabled = true;   // [ui] sound
-  int    soundVolume  = 64;     // [ui] sound_volume (0-255); 64 = half the
-                                // upstream 128, which was too loud on M5GO
+  int    soundVolume  = 24;     // [ui] sound_volume (0-255); slightly under
+                                // a fifth of the Tab5 128, soft two-note blips
 
   // --- Weather (standby clock) -----------------------------------------------
   // Outside temperature from Open-Meteo. Nothing is fetched without a location.
