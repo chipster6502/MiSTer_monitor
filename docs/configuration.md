@@ -331,8 +331,10 @@ buttons A/B/C act as the on-screen PREV / SCAN / NEXT touch buttons, and with
 the M5GO Bottom base the 10 SK6812 LEDs mirror the display state (boot
 rainbow, standby breathing, OTA amber, scan chase, page-transition wipes)
 with the `sound` and `sound_volume` keys above driving the GPIO25 speaker
-(`sound_volume` defaults to `64` on this board, half the Tab5 value, because
-the M5GO Bottom speaker is much louder at 128).
+(`sound_volume` defaults to `24` on this board, under a fifth of the Tab5 value,
+because the M5GO Bottom speaker is much louder at 128). Each button plays a
+soft two-note blip (PREV falls C5→G4, SCAN repeats D5, NEXT rises E5→G5) with
+a short attack and an exponential decay instead of a flat square tone.
 The 320×240 layout and `SD_card_content/M5StackCore/` artwork are shared with
 the CYD 2.8" boards. See [PORTING.md](PORTING.md#m5stack-core-basic-gen1--m5go-bottom)
 for the button map and build settings.
@@ -584,7 +586,7 @@ eight boards unless noted.
 | | `kiosk_mode`, `kiosk_hide_delay_ms` | `false`, `5000` | Artwork on the whole panel, footer on tap. |
 | | `standby_screen`, `standby_when_offline`, `standby_offline_min`, `standby_idle_min`, `standby_in_menu`, `standby_menu_delay`, `standby_brightness`, `standby_dim` | `clock`, `true`, `3`, `0`, `false`, `0`, `10`, `100` | See [Standby and clock](#standby-and-clock). |
 | | `timezone`, `ntp_server`, `clock_24h` | blank, `pool.ntp.org`, `true` | The clock. |
-| | `sound`, `sound_volume` | `true`, `128` (`64` on M5Stack Core) | **Tab5 and M5Stack Core (speaker) only.** |
+| | `sound`, `sound_volume` | `true`, `128` (`24` on M5Stack Core) | **Tab5 and M5Stack Core (speaker) only.** |
 | | `panel_rev` | `v1` | **Guition only.** `v2` for batch 2624 onward. |
 | | `scroll_speed_ms` | `300` | Footer text scroll, ms per character step. Lower is faster. |
 | | `scroll_pause_start_ms`, `scroll_pause_end_ms` | `2000`, `3000` | Pause before a scroll starts and before it resets. |

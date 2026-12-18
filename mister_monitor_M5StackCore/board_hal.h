@@ -27,6 +27,7 @@
 #include <Arduino.h>
 #include <Adafruit_NeoPixel.h>
 #include <driver/gpio.h>
+#include <esp_timer.h>
 #include <esp32-hal-ledc.h>
 #include <math.h>
 
@@ -135,37 +136,149 @@ struct BoardTouch {
 
 struct BoardSpeaker {
   static constexpr uint8_t SPK_PIN = 25;   // M5GO Bottom speaker (DAC/PWM pin)
-  int volume = 64;                         // 0..255, matches [ui] sound_volume
+  struct Note { uint16_t freq; uint16_t ms; };
+
+  volatile int volume = 24;                // 0..255, matches [ui] sound_volume
   bool _ready = false;
-  bool _playing = false;
-  unsigned long _offAt = 0;
+  esp_timer_handle_t _timer = nullptr;
+
+  // Requests posted from loop() to the timer task.
+  volatile const Note* _reqSeq   = nullptr;
+  volatile uint8_t     _reqCount = 0;
+  volatile bool        _reqPending = false;
+  volatile bool        _stopReq    = false;
+
+  // Playback state owned by the 2 ms timer task.
+  const Note*   _seq = nullptr;
+  uint8_t       _seqCount = 0, _seqIdx = 0;
+  unsigned long _noteStart = 0, _gapEnd = 0;
+  bool          _active = false, _gapping = false;
+  Note          _single = {0, 0};
 
   void begin() {
     // Own LEDC channel, so the display backlight (channel 7 / pin 32) is untouched.
     _ready = ledcAttach(SPK_PIN, 2000, 8);
     if (_ready) ledcWrite(SPK_PIN, 0);
+    // The tones are driven by an esp_timer task instead of Board.update():
+    // several sketch paths call delay(200) right after starting a sound, and
+    // a loop-driven envelope never advances inside delay() (silent beeps).
+    esp_timer_create_args_t args = {};
+    args.callback = &_onTimer;
+    args.arg      = this;
+    args.name     = "speaker";
+    if (esp_timer_create(&args, &_timer) == ESP_OK) {
+      esp_timer_start_periodic(_timer, 2000);   // 2 ms, runs in timer task
+    }
   }
 
   void setVolume(int v) {
     volume = constrain(v, 0, 255);
-    if (volume == 0 && _ready) { ledcWrite(SPK_PIN, 0); _playing = false; }
+    if (volume == 0) stop();
+  }
+
+  void stop() {
+    _reqPending = false;
+    _stopReq = true;
+  }
+
+  // Queue a non-blocking melody (up to 3 notes). The array must stay alive
+  // while it plays (use static const).
+  void play(const Note* seq, uint8_t count) {
+    if (!_ready || volume <= 0 || !seq || count == 0) return;
+    _reqSeq = seq;
+    _reqCount = count;
+    _reqPending = true;
   }
 
   void tone(int freq, int duration_ms) {
-    if (!_ready || volume <= 0 || freq <= 0 || duration_ms <= 0) return;
-    ledcChangeFrequency(SPK_PIN, (uint32_t)freq, 8);
-    uint32_t duty = (uint32_t)((volume * 128L) / 255L);   // 50% at full volume
-    if (duty < 1) duty = 1;
-    ledcWrite(SPK_PIN, duty);
-    _offAt = millis() + (unsigned long)duration_ms;
-    _playing = true;
+    if (freq <= 0 || duration_ms <= 0) return;
+    _single.freq = (uint16_t)freq;
+    _single.ms   = (uint16_t)duration_ms;
+    play(&_single, 1);
   }
 
-  void update() {
-    if (_playing && (long)(millis() - _offAt) >= 0) {
-      ledcWrite(SPK_PIN, 0);
-      _playing = false;
+  static void _onTimer(void* arg) { static_cast<BoardSpeaker*>(arg)->_step(); }
+
+  void _writeSilence() {
+    if (_ready) ledcWrite(SPK_PIN, 0);
+  }
+
+  void _startNote(unsigned long now) {
+    const Note& n = _seq[_seqIdx];
+    ledcChangeFrequency(SPK_PIN, n.freq, 8);
+    _noteStart = now;
+    _active    = true;
+    _gapping   = false;
+    _emit(0, n);
+  }
+
+  void _step() {
+    const unsigned long now = millis();
+
+    if (_stopReq) {
+      _stopReq = false;
+      _reqPending = false;
+      _active = false; _gapping = false;
+      _writeSilence();
+      return;
     }
+
+    if (_reqPending) {
+      _reqPending = false;
+      const Note* seq = (const Note*)_reqSeq;
+      const uint8_t count = _reqCount;
+      if (seq && count > 0 && volume > 0) {
+        _seq = seq; _seqCount = count; _seqIdx = 0;
+        _startNote(now);
+      } else {
+        _active = false; _gapping = false;
+        _writeSilence();
+      }
+      return;
+    }
+
+    if (!_active && !_gapping) return;
+
+    if (_gapping) {
+      if ((long)(now - _gapEnd) >= 0) _startNote(now);
+      return;
+    }
+
+    const Note& n = _seq[_seqIdx];
+    const unsigned long elapsed = now - _noteStart;
+    if (elapsed >= n.ms) {
+      if (++_seqIdx < _seqCount) {
+        // Short articulation gap so the two notes read as "ti-di".
+        _writeSilence();
+        _active = false; _gapping = true; _gapEnd = now + 6;
+      } else {
+        _active = false;
+        _seq = nullptr; _seqCount = 0;
+        _writeSilence();
+      }
+      return;
+    }
+    _emit(elapsed, n);
+  }
+
+  // Envelope: 4 ms linear attack, then quasi-exponential decay down to
+  // 1/16 of the peak by the end of the note. A flat square wave at full
+  // duty sounds metallic; the decay keeps the blip soft.
+  void _emit(unsigned long elapsed, const Note& n) {
+    static const uint8_t DECAY[16] = {16, 14, 12, 11, 9, 8, 7, 6, 5, 4, 4, 3, 3, 2, 2, 1};
+    uint32_t peak = (uint32_t)((volume * 128L) / 255L);   // 50% at full volume
+    if (peak < 1) peak = 1;
+    const unsigned long atk = 4;
+    uint32_t duty;
+    if (elapsed < atk) {
+      duty = (uint32_t)(peak * elapsed / atk);
+    } else {
+      unsigned long rem = (n.ms > atk) ? (unsigned long)(n.ms - atk) : 1UL;
+      unsigned long p = (elapsed - atk) * 16UL / rem;
+      if (p > 15) p = 15;
+      duty = (uint32_t)(peak * DECAY[p] / 16UL);
+    }
+    ledcWrite(SPK_PIN, duty);
   }
 };
 
@@ -530,7 +643,6 @@ struct BoardClass {
       }
     }
 
-    Speaker.update();
     Leds.update();
   }
 
