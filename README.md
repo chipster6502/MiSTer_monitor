@@ -74,6 +74,7 @@ console and computer games via the MiSTer Remote web application.*
 | [Cheap Yellow Display 3.5" capacitive (ESP32-3248S035)](https://a.aliexpress.com/_EJ4r0Hg) | 480×320 ST7796 · GT911 capacitive | Stable |
 | [Cheap Yellow Display 3.5" resistive (ESP32-3248S035)](https://a.aliexpress.com/_EJ4r0Hg) | 480×320 ST7796 · XPT2046 resistive | Stable |
 | [Waveshare ESP32-S3-Touch-LCD-2.8 V2](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm) | 2.8" 320×240 ST7789 · CST3530 capacitive | Beta — touch not yet verified on hardware. Port by Rick van Soest |
+| M5Stack Core Basic gen.1 + M5GO Bottom base | 2" 320×240 ILI9342C (IPS or non-IPS auto-detected) · 3 physical buttons A/B/C | Beta — not yet verified on hardware |
 
 The two 2.8" variants look identical but use different panel controllers, and
 the silkscreen doesn't name them. The USB port count is a **hint, not a rule**:

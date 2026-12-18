@@ -2,7 +2,8 @@
 
 This guide walks through installing the MiSTer Monitor **server** on your
 MiSTer, the **firmware** on your display target (M5Stack Tab5, Guition
-JC8012P4A1C, any of the Cheap Yellow Display variants or the Waveshare 2.8"),
+JC8012P4A1C, any of the Cheap Yellow Display variants, the Waveshare 2.8",
+or the M5Stack Core Basic on an M5GO Bottom),
 and creating the free ScreenScraper account used for artwork retrieval.
 
 > Prefer an illustrated walkthrough? The same procedure is in the setup guide
@@ -469,6 +470,7 @@ The CYD uses the standard Espressif ESP32 board package, not the M5Stack one.
    | CYD 3.5" capacitive (ESP32-3248S035C, GT911) | `mister_monitor_CYD35C/mister_monitor_CYD35C.ino` |
    | CYD 3.5" resistive (ESP32-3248S035R, XPT2046) | `mister_monitor_CYD35R/mister_monitor_CYD35R.ino` |
    | Waveshare ESP32-S3-Touch-LCD-2.8 V2 | `mister_monitor_Waveshare28/mister_monitor_Waveshare28.ino` — different Tools settings, see [PORTING.md](PORTING.md#waveshare-esp32-s3-touch-lcd-28-v2) |
+   | M5Stack Core Basic gen.1 + M5GO Bottom | `mister_monitor_M5StackCore/mister_monitor_M5StackCore.ino` — different Tools settings, see [PORTING.md](PORTING.md#m5stack-core-basic-gen1--m5go-bottom) |
 
    The 2.8" variants differ only in panel controller, and the USB port count
    is a hint rather than a rule: 1 port is usually ILI9341 and 2 ports usually
