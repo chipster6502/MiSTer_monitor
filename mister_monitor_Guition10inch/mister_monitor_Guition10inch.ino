@@ -408,6 +408,16 @@ bool downloadInProgress = false;
 // image the user is currently looking at. showDownloadProgress checks it.
 bool downloadHudEnabled = false;
 
+// Game manual reader: pages rendered by the MiSTer server (/manuals/*) and
+// shown full screen. The MANUAL button appears only when the server has a
+// manual for the loaded game.
+bool manualIsOpen = false;
+bool manualButtonVisible();
+int  manualButtonX();
+void drawManualIcon(bool pressed = false);
+void manualOpen();
+void manualLoop();
+
 // Scope guard: guarantees downloadInProgress is cleared on EVERY exit path
 // (present and future) of a download function. Eliminates the "flag leak"
 // class of bug where one failed download permanently blocked all later
@@ -1363,8 +1373,12 @@ void addGameImageFooter(String gameName) {
   //   name: 43 chars x 18 px = 774 px from x=198  -> 68 px either side
   //   hint: 39 chars x 18 px = 702 px from x=234  -> 104 px either side
   // Without the button (game not in ScreenScraper) the name reclaims the width.
-  const bool showInfoButton = gameInfoAvailable();
-  int  visibleChars = showInfoButton ? 43 : GAME_FOOTER_VISIBLE_CHARS_FULL;
+  const bool showInfoButton   = gameInfoAvailable();
+  const bool showManualButton = manualButtonVisible();
+  const bool twoButtons       = showInfoButton && showManualButton;
+  int  visibleChars = twoButtons ? 31
+                    : (showInfoButton || showManualButton) ? 43
+                    : GAME_FOOTER_VISIBLE_CHARS_FULL;
   
   Board.Display.setTextWrap(false);
   
@@ -1404,11 +1418,13 @@ void addGameImageFooter(String gameName) {
   Board.Display.setTextColor(THEME_GREEN);
   Board.Display.setTextSize(3);
   Board.Display.setCursor(234, 685);
-  Board.Display.print("Touch the screen to show MiSTer monitor");
+  Board.Display.print(twoButtons ? "Touch to show monitor"
+                              : "Touch the screen to show MiSTer monitor");
 
-  // GAME INFO button in the right third of the footer — only when the game
-  // can actually produce a panel.
-  if (showInfoButton) drawGameInfoIcon();
+  // GAME INFO and MANUAL buttons on the right of the footer — each only when
+  // there is something behind it.
+  if (showInfoButton)   drawGameInfoIcon();
+  if (showManualButton) drawManualIcon();
 
   noteImageFooterShown();
 }
@@ -1527,6 +1543,110 @@ void drawGameInfoIcon(bool pressed) {
   Board.Display.print("GAME INFO");
 }
 
+// -----------------------------------------------------------------------------
+// MANUAL button: left of GAME INFO when both are shown, in its place otherwise.
+// Availability comes from /manuals/info, asked once per game; a failed request
+// waits before the next try instead of repeating on every footer draw.
+// -----------------------------------------------------------------------------
+static const int MANUAL_BTN_Y = 630, MANUAL_BTN_W = 200, MANUAL_BTN_H = 80;
+static const unsigned long MANUAL_INFO_RETRY_MS = 30000;
+
+struct ManualInfo {
+  bool available = false;
+  long pages     = 0;
+  long resume    = 0;     // 1-based page left open in the MiSTer viewer, 0 = none
+  long seq       = -1;    // server state the answer belongs to
+};
+static ManualInfo    manualInfo;
+static ManualInfo    manualFetched;              // last answer of manualFetchInfo()
+static String        manualInfoFor    = "\x01";   // core|game the answer is for
+static String        manualFailedFor  = "\x01";
+static unsigned long manualFailedAt   = 0;
+static unsigned long manualInfoAt     = 0;
+
+// Value after "key": in a flat JSON object; -1 when the key is absent.
+static long manualJsonInt(const String& body, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = body.indexOf(k);
+  if (i < 0) return -1;
+  i += k.length();
+  while (i < (int)body.length() && body[i] == ' ') i++;
+  return body.substring(i).toInt();
+}
+
+static bool manualJsonTrue(const String& body, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = body.indexOf(k);
+  if (i < 0) return false;
+  i += k.length();
+  while (i < (int)body.length() && body[i] == ' ') i++;
+  return body.startsWith("true", i);
+}
+
+// Fills manualFetched. False only when the request failed. A server without
+// the manuals route answers 404, which counts as "no manual".
+static bool manualFetchInfo() {
+  ManualInfo& out = manualFetched;
+  if (strlen(misterIP) == 0) return false;
+  HTTPClient http;
+  http.begin(String("http://") + misterIP + ":8081/manuals/info");
+  http.setConnectTimeout(1500);
+  http.setTimeout(4000);
+  int code = http.GET();
+  out = ManualInfo();
+  if (code == 404) { http.end(); return true; }
+  if (code != 200) {
+    Serial.printf("[MANUAL] info: HTTP %d\n", code);
+    http.end();
+    return false;
+  }
+  String body = http.getString();
+  http.end();
+  out.available = manualJsonTrue(body, "available");
+  out.pages     = manualJsonInt(body, "pages");
+  out.resume    = manualJsonInt(body, "resume_page");
+  out.seq       = manualJsonInt(body, "seq");
+  if (out.pages <= 0) out.available = false;
+  if (out.resume < 0) out.resume = 0;
+  return true;
+}
+
+bool manualButtonVisible() {
+  if (currentGame.length() == 0 || g_currentGameIsContainer || !connected) return false;
+  String key = currentCore + "|" + currentGame;
+  // A "no manual" answer is asked again after a while: the manual may have
+  // been installed, or the server restarted, since.
+  const bool stale = !manualInfo.available && millis() - manualInfoAt > MANUAL_INFO_RETRY_MS;
+  if (key != manualInfoFor || stale) {
+    if (key == manualFailedFor && millis() - manualFailedAt < MANUAL_INFO_RETRY_MS) return false;
+    if (!manualFetchInfo()) {
+      manualFailedFor = key;
+      manualFailedAt  = millis();
+      return false;
+    }
+    manualInfo    = manualFetched;
+    manualInfoFor = key;
+    manualInfoAt  = millis();
+    Serial.printf("[MANUAL] info: available=%d pages=%ld resume=%ld seq=%ld\n",
+                  manualInfo.available ? 1 : 0, manualInfo.pages, manualInfo.resume, manualInfo.seq);
+  }
+  return manualInfo.available;
+}
+
+int manualButtonX() { return gameInfoAvailable() ? 820 : 1040; }
+
+void drawManualIcon(bool pressed) {
+  const int bx = manualButtonX();
+  uint16_t bg = pressed ? THEME_WHITE : THEME_CYAN;
+  Board.Display.fillRect(bx, MANUAL_BTN_Y, MANUAL_BTN_W, MANUAL_BTN_H, bg);
+  // "MANUAL": 6 chars at size 3 = 108 px wide, 24 px tall
+  Board.Display.setTextWrap(false);
+  Board.Display.setTextColor(THEME_BLACK, bg);
+  Board.Display.setTextSize(3);
+  Board.Display.setCursor(bx + (MANUAL_BTN_W - 108) / 2, MANUAL_BTN_Y + (MANUAL_BTN_H - 24) / 2);
+  Board.Display.print("MANUAL");
+}
+
 void drawCoreImageFooter() {
   if (imageFooterSuppressed()) return;
   Board.Display.drawFastHLine(0, 620, 1280, THEME_GREEN);
@@ -1538,8 +1658,12 @@ void drawCoreImageFooter() {
   
   if (hasGame) {
     // === Line 1: GAME: <name> ===
-    const bool showInfoButton = gameInfoAvailable();
-    int visibleChars = showInfoButton ? 43 : GAME_FOOTER_VISIBLE_CHARS_FULL;
+    const bool showInfoButton   = gameInfoAvailable();
+    const bool showManualButton = manualButtonVisible();
+    const bool twoButtons       = showInfoButton && showManualButton;
+    int visibleChars = twoButtons ? 31
+                     : (showInfoButton || showManualButton) ? 43
+                     : GAME_FOOTER_VISIBLE_CHARS_FULL;
     
     // Initialize the scroll state.
     String gameFooterSeed = foldForDisplay(currentGame);   // display-only fold
@@ -1574,13 +1698,15 @@ void drawCoreImageFooter() {
     Board.Display.setTextColor(THEME_GREEN);
     Board.Display.setTextSize(3);
     Board.Display.setCursor(234, 685);
-    Board.Display.print("Touch the screen to show MiSTer monitor");
+    Board.Display.print(twoButtons ? "Touch to show monitor"
+                                : "Touch the screen to show MiSTer monitor");
 
     // A game is loaded, so the GAME INFO panel may be reachable from here too:
     // the 30 s rotation alternates game image <-> core image, and the touch
     // handler accepts the button hitbox on both. Draw it under exactly the
     // same condition the handler tests, so it is never an invisible button.
-    if (showInfoButton) drawGameInfoIcon();
+    if (showInfoButton)   drawGameInfoIcon();
+    if (showManualButton) drawManualIcon();
 
   } else {
     // No game: just the centered hint, like before
@@ -3589,6 +3715,7 @@ static void standbyObserve(bool touched) {
 // The offline trigger also waits out the last touch, so the screen does not
 // go dark under someone browsing the monitor pages with the MiSTer off.
 static bool standbyShouldEnter() {
+  if (manualIsOpen) return false;   // reading counts as activity
   unsigned long now = millis();
   if (STANDBY_WHEN_OFFLINE && standbyOffline) {
     unsigned long need = (unsigned long)STANDBY_OFFLINE_MIN * 60000UL;
@@ -4353,6 +4480,266 @@ static void standbyRestoreScreen() {
   }
 }
 
+// =============================================================================
+// Game manual reader
+// =============================================================================
+// One page at a time, fitted by the server to the full panel. Taps on the left
+// and right thirds turn pages; the middle shows or hides the bar, which also
+// hides itself after a few seconds. The page stays in RAM so hiding the bar
+// redraws it without another request.
+static const int           MANUAL_BAR_Y        = 640;
+static const unsigned long MANUAL_BAR_MS       = 5000;
+static const unsigned long MANUAL_POLL_MS      = 10000;
+static const uint32_t      MANUAL_HTTP_TIMEOUT = 15000;
+static const int           MANUAL_QUALITY      = 75;
+static const int           MANUAL_POLL_FAILS   = 3;   // missed polls before closing
+
+static long          manualPage      = 1;
+static uint8_t*      manualBuf       = nullptr;
+static size_t        manualBufLen    = 0;
+static bool          manualBarShown  = false;
+static unsigned long manualBarSince  = 0;
+static unsigned long manualLastPoll  = 0;
+static int           manualPollFails = 0;
+static String        manualStatus    = "";   // replaces the page label when set
+
+static void manualFreePage() {
+  if (manualBuf) free(manualBuf);
+  manualBuf    = nullptr;
+  manualBufLen = 0;
+}
+
+// Downloads one page into manualBuf, replacing the previous one.
+static bool manualFetchPage(long page) {
+  HTTPClient http;
+  http.begin(String("http://") + misterIP + ":8081/manuals/page?n=" + String(page) +
+             "&w=" + String(TARGET_WIDTH) + "&h=" + String(TARGET_HEIGHT) +
+             "&q=" + String(MANUAL_QUALITY));
+  http.setConnectTimeout(3000);
+  http.setTimeout(MANUAL_HTTP_TIMEOUT);
+  int code = http.GET();
+  if (code != 200) {
+    Serial.printf("[MANUAL] page %ld: HTTP %d\n", page, code);
+    http.end();
+    return false;
+  }
+  int len = http.getSize();
+  if (len <= 0 || len > MAX_IMAGE_SIZE) {
+    Serial.printf("[MANUAL] page %ld: bad size %d\n", page, len);
+    http.end();
+    return false;
+  }
+  // Two pages do not fit the internal heap together: the old one goes first.
+  manualFreePage();
+  uint8_t* buf = psramMalloc(len);
+  if (!buf) { http.end(); return false; }
+  WiFiClient* stream = http.getStreamPtr();
+  size_t got = 0;
+  unsigned long last = millis();
+  while (got < (size_t)len && millis() - last < MANUAL_HTTP_TIMEOUT) {
+    size_t avail = stream->available();
+    if (avail > 0) {
+      size_t want = avail < (size_t)len - got ? avail : (size_t)len - got;
+      size_t n = stream->readBytes(buf + got, want);
+      if (n > 0) { got += n; last = millis(); }
+    } else if (!http.connected()) {
+      break;
+    } else {
+      delay(1);
+    }
+  }
+  http.end();
+  if (got != (size_t)len || buf[0] != 0xFF || buf[1] != 0xD8) {
+    Serial.printf("[MANUAL] page %ld: got %u of %d bytes\n", page, (unsigned)got, len);
+    free(buf);
+    return false;
+  }
+  manualBuf    = buf;
+  manualBufLen = len;
+  Serial.printf("[MANUAL] page %ld: %d bytes\n", page, len);
+  return true;
+}
+
+// Decodes manualBuf centred on the whole panel.
+static bool manualDrawPage() {
+  if (!manualBuf) return false;
+  jpeg.close();
+  if (!jpeg.openRAM(manualBuf, manualBufLen, jpegDrawCallback)) return false;
+  const int w = jpeg.getWidth(), h = jpeg.getHeight();
+  const int savedBoxW = g_artBoxW, savedBoxH = g_artBoxH;
+  g_artBoxW     = TARGET_WIDTH;
+  g_artBoxH     = TARGET_HEIGHT;
+  g_fineActive  = false;
+  g_jpegOffsetX = w < TARGET_WIDTH  ? (TARGET_WIDTH  - w) / 2 : 0;
+  g_jpegOffsetY = h < TARGET_HEIGHT ? (TARGET_HEIGHT - h) / 2 : 0;
+  Board.Display.fillScreen(THEME_BLACK);
+  jpeg.setPixelType(RGB565_BIG_ENDIAN);
+  bool ok = jpeg.decode(0, 0, 0);
+  jpeg.close();
+  g_jpegOffsetX = 0;
+  g_jpegOffsetY = 0;
+  g_artBoxW     = savedBoxW;
+  g_artBoxH     = savedBoxH;
+  return ok;
+}
+
+static bool manualResumeOffered() {
+  return manualInfo.resume > 1 && manualInfo.resume != manualPage;
+}
+
+// Bar zones (x): PREV < 230 | RESUME 230..520 | label | NEXT 850..1030 | CLOSE >= 1030
+static void manualDrawBar() {
+  const int h  = TARGET_HEIGHT - MANUAL_BAR_Y;
+  const int ty = MANUAL_BAR_Y + (h - 24) / 2;
+  Board.Display.fillRect(0, MANUAL_BAR_Y, TARGET_WIDTH, h, THEME_BLACK);
+  Board.Display.drawFastHLine(0, MANUAL_BAR_Y, TARGET_WIDTH, THEME_CYAN);
+  Board.Display.setTextWrap(false);
+  Board.Display.setTextSize(3);
+
+  Board.Display.setTextColor(manualPage > 1 ? THEME_WHITE : THEME_GRAY, THEME_BLACK);
+  Board.Display.setCursor(40, ty);
+  Board.Display.print("< PREV");
+
+  if (manualResumeOffered()) {
+    Board.Display.setTextColor(THEME_CYAN, THEME_BLACK);
+    Board.Display.setCursor(250, ty);
+    Board.Display.print("RESUME P." + String(manualInfo.resume));
+  }
+
+  String label = manualStatus.length() > 0
+               ? manualStatus
+               : "PAGE " + String(manualPage) + " / " + String(manualInfo.pages);
+  Board.Display.setTextColor(manualStatus.length() > 0 ? THEME_RED : THEME_YELLOW, THEME_BLACK);
+  Board.Display.setCursor(640 - (int)label.length() * 9, ty);
+  Board.Display.print(label);
+
+  Board.Display.setTextColor(manualPage < manualInfo.pages ? THEME_WHITE : THEME_GRAY, THEME_BLACK);
+  Board.Display.setCursor(870, ty);
+  Board.Display.print("NEXT >");
+
+  // CLOSE, styled like the footer buttons: 5 chars at size 3 = 90 px
+  Board.Display.fillRect(1040, MANUAL_BAR_Y + 4, 200, h - 8, THEME_CYAN);
+  Board.Display.setTextColor(THEME_BLACK, THEME_CYAN);
+  Board.Display.setCursor(1040 + (200 - 90) / 2, ty);
+  Board.Display.print("CLOSE");
+}
+
+static void manualShowBar() {
+  manualBarShown = true;
+  manualBarSince = millis();
+  manualDrawBar();
+}
+
+static void manualHideBar() {
+  if (!manualBuf) return;   // nothing to redraw under it
+  manualBarShown = false;
+  manualStatus   = "";
+  manualDrawPage();
+}
+
+static void manualGoTo(long page) {
+  if (page < 1) page = 1;
+  if (page > manualInfo.pages) page = manualInfo.pages;
+  if (page == manualPage && manualBuf) { manualShowBar(); return; }
+  const bool keepBar = manualBarShown;
+  manualStatus = "LOADING PAGE " + String(page);
+  manualShowBar();
+  if (manualFetchPage(page) && manualDrawPage()) {
+    manualPage   = page;
+    manualStatus = "";
+    if (keepBar) manualShowBar();
+    else         manualBarShown = false;
+  } else {
+    manualStatus = "PAGE " + String(page) + " UNAVAILABLE";
+    manualShowBar();
+  }
+}
+
+// Back to the image screen the reader was opened from. After a state change
+// the image-mode check runs on the next pass and takes it from there.
+static void manualClose(bool stateChanged) {
+  manualFreePage();
+  manualIsOpen   = false;
+  manualBarShown = false;
+  manualStatus   = "";
+  manualInfoFor  = "\x01";   // ask again: the page read on the TV may have moved
+  showGameSlide();
+  showingCoreImage   = true;
+  coreImageStartTime = millis();
+  lastCoreCheck      = stateChanged ? 0 : millis();
+  lastButtonPress    = millis();
+}
+
+void manualOpen() {
+  if (manualFetchInfo()) manualInfo = manualFetched;   // page count or TV page may have moved
+  if (!manualInfo.available) {
+    manualInfoFor = "\x01";
+    return;
+  }
+  manualIsOpen    = true;
+  manualPage      = 1;
+  manualStatus    = "";
+  manualPollFails = 0;
+  manualLastPoll  = millis();
+  Board.Display.fillScreen(THEME_BLACK);
+  Board.Display.setTextColor(THEME_CYAN, THEME_BLACK);
+  Board.Display.setTextSize(3);
+  Board.Display.setCursor(640 - 17 * 9, 348);
+  Board.Display.print("LOADING MANUAL...");
+  if (!manualFetchPage(1) || !manualDrawPage()) manualStatus = "MANUAL UNAVAILABLE";
+  manualShowBar();
+}
+
+void manualLoop() {
+  auto touch = Board.Touch.getDetail();
+  if (touch.wasPressed()) {
+    const int tx = touch.x, ty = touch.y;
+    if (manualBarShown && ty >= MANUAL_BAR_Y) {
+      if (tx >= 1030) {
+        playNextButtonSound();
+        manualClose(false);
+        return;
+      }
+      if (tx < 230)                                manualGoTo(manualPage - 1);
+      else if (tx < 520 && manualResumeOffered())  manualGoTo(manualInfo.resume);
+      else if (tx >= 850)                          manualGoTo(manualPage + 1);
+      else                                         manualHideBar();
+    } else if (tx < TARGET_WIDTH / 3) {
+      manualGoTo(manualPage - 1);
+    } else if (tx >= TARGET_WIDTH * 2 / 3) {
+      manualGoTo(manualPage + 1);
+    } else if (manualBarShown) {
+      manualHideBar();
+    } else {
+      manualShowBar();
+    }
+  }
+
+  if (manualBarShown && manualBuf && millis() - manualBarSince > MANUAL_BAR_MS) {
+    manualHideBar();
+  }
+
+  // A game change closes the reader, and so does a link that stays down.
+  if (millis() - manualLastPoll > MANUAL_POLL_MS) {
+    manualLastPoll = millis();
+    if (!manualFetchInfo()) {
+      if (++manualPollFails >= MANUAL_POLL_FAILS) {
+        Serial.println("[MANUAL] server unreachable - closing reader");
+        manualClose(true);
+        return;
+      }
+    } else {
+      manualPollFails = 0;
+      if (manualFetched.seq != manualInfo.seq) {
+        Serial.println("[MANUAL] game changed - closing reader");
+        manualClose(true);
+        return;
+      }
+    }
+  }
+  delay(10);
+}
+
 void loop() {
   Board.update();
   screenshotServer.handleClient();  // Non-blocking screenshot server poll
@@ -4420,6 +4807,13 @@ void loop() {
       }
     }
   }
+  // The manual reader owns the screen and the touch while it is open; the
+  // banners below wait until it closes.
+  if (manualIsOpen) {
+    manualLoop();
+    return;
+  }
+
   // Reconnect banner: fire on any OFFLINE -> ONLINE transition, no matter which
   // path restored the link (re-discovery, screensaver refresh, normal polling).
   if (connected && !wasConnected) {
@@ -4517,6 +4911,20 @@ void loop() {
     // Footer band starts at y=620; the right third begins at x=853. Tested
     // with the SAME predicate that decides whether the button is drawn: when
     // it is hidden this falls through to the default "exit to monitor".
+    // === MANUAL button: tested with the same predicate the footers draw it
+    // with, and before GAME INFO, whose hit area it narrows when both show ===
+    if (ty >= 620 && manualButtonVisible() &&
+        tx >= manualButtonX() - 10 && tx < manualButtonX() + MANUAL_BTN_W + 10) {
+      Serial.println("MANUAL button pressed - opening reader");
+      drawManualIcon(true);
+      playNextButtonSound();
+      delay(200);
+      manualOpen();
+      if (!manualIsOpen) repaintImageFooterBand();
+      lastButtonPress = millis();
+      return;
+    }
+
     if (currentGame.length() > 0 && tx >= 853 && ty >= 620 && gameInfoAvailable()) {
       Serial.println("GAME INFO button pressed - opening panel");
 
@@ -5764,7 +6172,10 @@ void showMenuImageWithCoreOverlay(String coreName) {
   
   Board.Display.setTextWrap(false);
   bool hasGame    = (currentGame.length() > 0) && !g_currentGameIsContainer;
-  const bool showInfoButton = hasGame && gameInfoAvailable();
+  const bool showInfoButton   = hasGame && gameInfoAvailable();
+  const bool showManualButton = hasGame && manualButtonVisible();
+  const bool twoButtons       = showInfoButton && showManualButton;
+  const bool anyButton        = showInfoButton || showManualButton;
   
   // === Line 1: ACTIVE CORE ===
   Board.Display.setTextColor(THEME_GREEN);
@@ -5787,7 +6198,7 @@ void showMenuImageWithCoreOverlay(String coreName) {
     //                       (x>=1040); the hint keeps its own row below.
     //   Without the button: the hint moves up onto this row, right-aligned,
     //                       so the name yields to 40 chars (120..840).
-    int visibleChars = showInfoButton ? 47 : 40;
+    int visibleChars = twoButtons ? 35 : (anyButton ? 47 : 40);
     String gameFooterSeed = foldForDisplay(currentGame);   // display-only fold
     if (imageFooterScroll.fullText != gameFooterSeed ||
         imageFooterScroll.maxChars != visibleChars) {
@@ -5816,16 +6227,17 @@ void showMenuImageWithCoreOverlay(String coreName) {
   // right-aligned (21 chars x 18 px = 378 px, 20 px margin -> x=882). With no
   // game at all that row is empty, so it is centred instead (x=451).
     Board.Display.setTextColor(THEME_CYAN);
-    if (showInfoButton) {
+    if (anyButton) {
       Board.Display.setTextSize(2);
-      Board.Display.setCursor(600, 695);
+      Board.Display.setCursor(twoButtons ? 540 : 600, 695);
     } else {
       Board.Display.setTextSize(3);
       Board.Display.setCursor(hasGame ? 882 : 451, 668);
     }
     Board.Display.print("Touch to show monitor");
 
-  if (showInfoButton) drawGameInfoIcon();
+  if (showInfoButton)   drawGameInfoIcon();
+  if (showManualButton) drawManualIcon();
 }
 
 void showCoreNotFoundScreen(String coreName) {
