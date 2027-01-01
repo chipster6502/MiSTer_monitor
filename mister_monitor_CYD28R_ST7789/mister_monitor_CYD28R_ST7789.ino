@@ -784,6 +784,22 @@ void drawWrappedText(int x, int y, int w, int lineH, int maxLines, const String 
 void displayGameInfo();
 void drawGameInfoIcon(bool pressed = false);
 
+// Super Attract Mode: countdown and controls on the image footer.
+bool samPanelIsOpen = false;
+bool samButtonVisible();
+bool samButtonHit(int tx, int ty);
+void drawSamButton(bool pressed = false);
+void samDrawFooterExtras();
+bool samDrawBareFooter();
+const char* samFooterLabel();
+String samFooterName(String gameName);
+const char* samFooterHint(int buttons);
+int  samFooterChars(bool info, bool sam);
+void samParseSnapshot(const String& body);
+void samTick();
+void samPanelOpen();
+void samPanelLoop();
+
 // --- RETROACHIEVEMENTS panel (page 6) ---
 void getRAStatus();
 bool raCoreRecordsUnlocks();
@@ -1236,6 +1252,7 @@ static void repaintImageFooterBand() {
 
 void addGameImageFooter(String gameName) {
   if (imageFooterSuppressed()) return;
+  gameName = samFooterName(gameName);
   Lcd.fillRect(0, 200, 320, 40, THEME_BLACK);
   Lcd.drawFastHLine(0, 200, 320, THEME_CYAN);
 
@@ -1245,14 +1262,15 @@ void addGameImageFooter(String gameName) {
   Lcd.setTextColor(THEME_CYAN);
   Lcd.setTextSize(1);
   Lcd.setCursor(10, 210);
-  Lcd.print("GAME:");
+  Lcd.print(samFooterLabel());
 
   // Re-init scroll state only when the underlying text changes (preserves
   // the incremental scroll position across redraws).
   // With the button: 26 chars from x=46 end at x=202, clear of it (x>=213).
   // Without it (game not in ScreenScraper) the name reclaims the full width.
   const bool showInfoButton = gameInfoAvailable();
-  const int visibleChars = showInfoButton ? 26 : 38;
+  const bool showSamButton = samButtonVisible();
+  const int visibleChars = samFooterChars(showInfoButton, showSamButton);
   if (imageFooterScroll.fullText != gameName ||
       imageFooterScroll.maxChars != visibleChars) {
     initScrollText(&imageFooterScroll, gameName, visibleChars);
@@ -1270,11 +1288,13 @@ void addGameImageFooter(String gameName) {
   // Shortened to 23 chars (x 40..178) so it never runs under the button.
   Lcd.setTextColor(THEME_GREEN, THEME_BLACK);
   Lcd.setCursor(10, 225);
-  Lcd.print("Touch screen for monitor");
+  Lcd.print(samFooterHint((showInfoButton ? 1 : 0) + (showSamButton ? 1 : 0)));
 
   // GAME INFO button in the right third of the footer — only when the game
   // can actually produce a panel.
   if (showInfoButton) drawGameInfoIcon();
+  if (showSamButton)  drawSamButton();
+  samDrawFooterExtras();
 
   noteImageFooterShown();
 }
@@ -1388,6 +1408,10 @@ void drawGameInfoIcon(bool pressed) {
 
 void drawCoreImageFooter() {
   if (imageFooterSuppressed()) return;
+  if (samDrawBareFooter()) {
+    noteImageFooterShown();
+    return;
+  }
   // Footer band: same layout as addGameImageFooter so both screens look
   // consistent on CYD. Differs only in content (no game = single hint line).
   Lcd.fillRect(0, 200, 320, 40, THEME_BLACK);
@@ -1401,11 +1425,12 @@ void drawCoreImageFooter() {
     Lcd.setTextColor(THEME_CYAN);
     Lcd.setTextSize(1);
     Lcd.setCursor(10, 210);
-    Lcd.print("GAME:");
+    Lcd.print(samFooterLabel());
 
     const bool showInfoButton = gameInfoAvailable();
-    const int visibleChars = showInfoButton ? 26 : 38;   // button at x>=213
-    String gameFooterSeed = foldForDisplay(currentGame);   // display-only fold
+    const bool showSamButton = samButtonVisible();
+    const int visibleChars = samFooterChars(showInfoButton, showSamButton);   // button at x>=213
+    String gameFooterSeed = samFooterName(foldForDisplay(currentGame));   // display-only fold
     if (imageFooterScroll.fullText != gameFooterSeed ||
         imageFooterScroll.maxChars != visibleChars) {
       initScrollText(&imageFooterScroll, gameFooterSeed, visibleChars);
@@ -1422,13 +1447,15 @@ void drawCoreImageFooter() {
     // === Line 2 (Y=225): touch hint =======================================
     Lcd.setTextColor(THEME_GREEN, THEME_BLACK);
     Lcd.setCursor(10, 225);
-    Lcd.print("Touch screen for monitor");
+    Lcd.print(samFooterHint((showInfoButton ? 1 : 0) + (showSamButton ? 1 : 0)));
 
     // A game is loaded, so the GAME INFO panel may be reachable from here too:
     // the 30 s rotation alternates game image <-> core image, and the touch
     // handler accepts the button hitbox on both. Draw it under exactly the
     // same condition the handler tests, so it is never an invisible button.
     if (showInfoButton) drawGameInfoIcon();
+    if (showSamButton)  drawSamButton();
+    samDrawFooterExtras();
 
   } else {
     // No active game: single centered hint vertically in the band
@@ -3199,6 +3226,7 @@ static void standbyObserve(bool touched) {
 // The offline trigger also waits out the last touch, so the screen does not
 // go dark under someone browsing the monitor pages with the MiSTer off.
 static bool standbyShouldEnter() {
+  if (samPanelIsOpen) return false;
   unsigned long now = millis();
   if (STANDBY_WHEN_OFFLINE && standbyOffline) {
     unsigned long need = (unsigned long)STANDBY_OFFLINE_MIN * 60000UL;
@@ -3997,6 +4025,746 @@ static void standbyRestoreScreen() {
   }
 }
 
+// =============================================================================
+// Super Attract Mode (SAM)
+// =============================================================================
+// The server relays SAM's state in the "sam" object of /status/snapshot and
+// takes commands on POST /control/sam. While SAM runs, the image footer gains
+// a button with the countdown to the next game, its top edge becomes a
+// progress bar, and the button opens a panel with the controls.
+//
+// The code below the geometry is the same on every board.
+
+#define SAM_LCD   Lcd
+#define SAM_TOUCH Board.Touch
+
+// ---- Geometry of this panel (320x240) ------------------------------------------
+static const int   SAM_FOOT_Y         = 200;
+static const int   SAM_BTN_Y          = 205;
+static const int   SAM_BTN_W          = 56;
+static const int   SAM_BTN_H          = 30;
+static const int   SAM_BTN_RIGHT      = 312;
+static const int   SAM_BTN_STEP       = 102;
+static const int   SAM_BTN_GAPV       = 2;
+static const int   SAM_BTN_PAD        = 3;
+static const int   SAM_BAR_H          = 3;
+static const int   SAM_LABEL_X        = 10;
+static const int   SAM_LABEL_Y        = 210;
+static const int   SAM_NAME_X         = 46;
+static const int   SAM_HINT_X         = 10;
+static const int   SAM_HINT_Y         = 225;
+static const int   SAM_BARE_CHARS     = 34;
+static const int   SAM_TAG_X          = 4;
+static const int   SAM_TAG_Y          = 4;
+static const int   SAM_TAG_PADX       = 4;
+static const int   SAM_TAG_H          = 14;
+static const int   SAM_SLOT_W         = 24;
+static const int   SAM_SLOT_GAP       = 2;
+static const int   SAM_SLOT_H         = 14;
+static const int   SAM_SLOT_TOP       = 185;
+static const int   SAM_SLOT_CLEAR     = 1;
+static const int   SAM_SLOT_NUM_DY    = 3;
+static const int   SAM_SLOT_NAME_DY   = 0;
+static const int   SAM_CHIP_PADX      = 4;
+static const int   SAM_CHIP_PADY      = 3;
+static const int   SAM_CHIP_MARGIN    = 6;
+static const int   SAM_SHORT_LABELS   = 1;
+static const int   SAM_P_X            = 0;
+static const int   SAM_P_Y            = 0;
+static const int   SAM_P_W            = 320;
+static const int   SAM_P_H            = 240;
+static const int   SAM_P_TITLE_X      = 6;
+static const int   SAM_P_TITLE_Y      = 6;
+static const int   SAM_P_CLOCK_R      = 314;
+static const int   SAM_P_CLOCK_Y      = 6;
+static const int   SAM_P_BAR_X        = 0;
+static const int   SAM_P_BAR_Y        = 30;
+static const int   SAM_P_BAR_W        = 320;
+static const int   SAM_P_BAR_H        = 3;
+static const int   SAM_P_NAME_Y       = 18;
+static const int   SAM_P_NAME_MAX     = 51;
+static const int   SAM_P_VOL_LABEL_X  = 6;
+static const int   SAM_P_VOL_X        = 54;
+static const int   SAM_P_VOL_STEP     = 16;
+static const int   SAM_P_VOL_Y        = 218;
+static const int   SAM_P_VOL_W        = 12;
+static const int   SAM_P_VOL_H        = 12;
+static const int   SAM_C_TITLE_Y      = 34;
+static const int   SAM_C_NAME_Y       = 77;
+static const int   SAM_C_TEXT_Y       = 101;
+static const int   SAM_C_YES_X        = 16;
+static const int   SAM_C_NO_X         = 170;
+static const int   SAM_C_BTN_Y        = 149;
+static const int   SAM_C_BTN_W        = 134;
+static const int   SAM_C_BTN_H        = 58;
+static const float SAM_TXT            = 1.0f;
+static const float SAM_TAG_SIZE       = 1.0f;
+static const float SAM_SLOT_NUM_SIZE  = 1.0f;
+static const float SAM_SLOT_NAME_SIZE = 0.0f;
+static const float SAM_P_TITLE_SIZE   = 1.0f;
+static const float SAM_P_BTN_SIZE     = 1.0f;
+static const float SAM_C_TITLE_SIZE   = 2.0f;
+
+static const unsigned long SAM_POLL_MS     = 3000;
+static const unsigned long SAM_PANEL_MS    = 30000;   // idle time before the panel closes
+static const uint16_t      SAM_MID_GRAY    = 0x8410;
+static const int           SAM_SLOTS       = 12;
+
+// Footer buttons to the right of SAM's.
+static int samOtherButtons() { return gameInfoAvailable() ? 1 : 0; }
+
+// Characters of the game name that fit left of the footer buttons.
+int samFooterChars(bool info, bool sam) {
+  return sam ? (info ? 17 : 34) : (info ? 26 : 38);
+}
+
+const char* samFooterHint(int buttons) {
+  (void)buttons;
+  return buttons >= 2 ? "Touch for monitor" : "Touch screen for monitor";
+}
+
+static bool          samActive      = false;
+static bool          samPaused      = false;
+static bool          samMuted       = false;
+static bool          samCommercial  = false;
+static bool          samM82         = false;
+static long          samRemaining   = -1;     // seconds left when last told; -1 unknown
+static long          samGameTimer   = 0;
+static long          samSeq         = -1;
+static int           samVolume      = -1;
+static int           samSlot        = -1;
+static int           samSlotCount   = 0;
+static String        samSlotName[SAM_SLOTS];
+static String        samTarget      = "";     // JSON-escaped, sent back as received
+static String        samControls    = "";
+static String        samAdTitle     = "";
+static unsigned long samAt          = 0;      // millis() of the last answer
+static unsigned long samLastPoll    = 0;
+
+// Position just after the colon of "key" in a JSON object, or -1.
+static int samValuePos(const String& o, const char* key) {
+  const String k = String("\"") + key + "\"";
+  int from = 0;
+  for (;;) {
+    const int p = o.indexOf(k, from);
+    if (p < 0) return -1;
+    int q = p + k.length();
+    while (q < (int)o.length() && o[q] == ' ') q++;
+    if (q < (int)o.length() && o[q] == ':') {
+      q++;
+      while (q < (int)o.length() && o[q] == ' ') q++;
+      return q;
+    }
+    from = p + 1;
+  }
+}
+
+static bool samJsonTrue(const String& o, const char* key) {
+  const int p = samValuePos(o, key);
+  return p >= 0 && o.startsWith("true", p);
+}
+
+static long samJsonInt(const String& o, const char* key, long fallback) {
+  const int p = samValuePos(o, key);
+  if (p < 0 || !(isDigit(o[p]) || o[p] == '-')) return fallback;
+  return o.substring(p).toInt();
+}
+
+// End of the JSON string that opens at o[start] (the index of its closing
+// quote), or -1.
+static int samStringEnd(const String& o, int start) {
+  for (int i = start + 1; i < (int)o.length(); i++) {
+    if (o[i] == '\\') i++;
+    else if (o[i] == '"') return i;
+  }
+  return -1;
+}
+
+// The string value of "key", still JSON-escaped.
+static String samJsonRaw(const String& o, const char* key) {
+  const int p = samValuePos(o, key);
+  if (p < 0 || o[p] != '"') return "";
+  const int e = samStringEnd(o, p);
+  return e < 0 ? "" : o.substring(p + 1, e);
+}
+
+// Enough unescaping to show a title on screen.
+static String samUnescape(const String& raw) {
+  String out;
+  for (int i = 0; i < (int)raw.length(); i++) {
+    if (raw[i] != '\\' || i + 1 >= (int)raw.length()) { out += raw[i]; continue; }
+    const char c = raw[++i];
+    if (c == 'u')      { out += '?'; i += 4; }
+    else if (c == 'n' || c == 't' || c == 'r') out += ' ';
+    else               out += c;
+  }
+  return foldForDisplay(out);
+}
+
+// The {...} or [...] that is the value of "key", brackets included.
+static String samJsonBlock(const String& o, const char* key) {
+  const int p = samValuePos(o, key);
+  if (p < 0 || (o[p] != '{' && o[p] != '[')) return "";
+  int depth = 0;
+  for (int i = p; i < (int)o.length(); i++) {
+    const char c = o[i];
+    if (c == '"') {
+      i = samStringEnd(o, i);
+      if (i < 0) return "";
+    } else if (c == '{' || c == '[') depth++;
+    else if (c == '}' || c == ']') {
+      if (--depth == 0) return o.substring(p, i + 1);
+    }
+  }
+  return "";
+}
+
+// Takes SAM's state from a snapshot answer, full or "unchanged". A server
+// without the "sam" object leaves SAM off.
+void samParseSnapshot(const String& body) {
+  const long seq = samJsonInt(body, "seq", -1);
+  if (seq >= 0) samSeq = seq;
+  const String o = samJsonBlock(body, "sam");
+  samAt = millis();
+  samLastPoll = samAt;
+  samActive = o.length() > 0 && samJsonTrue(o, "active");
+  if (!samActive) {
+    samPaused = samMuted = samCommercial = samM82 = false;
+    samRemaining = -1;
+    samTarget = samControls = samAdTitle = "";
+    return;
+  }
+  samPaused    = samJsonTrue(o, "paused");
+  samMuted     = samJsonTrue(o, "muted");
+  samRemaining = samJsonInt(o, "remaining_seconds", -1);
+  samGameTimer = samJsonInt(o, "gametimer", 0);
+  samVolume    = (int)samJsonInt(o, "volume", -1);
+  samTarget    = samJsonRaw(o, "target");
+  samControls  = samJsonBlock(o, "controls");
+
+  const String ad = samJsonBlock(o, "commercial");
+  samCommercial = ad.length() > 0;
+  samAdTitle    = samCommercial ? samUnescape(samJsonRaw(ad, "title")) : String("");
+
+  const String m82 = samJsonBlock(o, "m82");
+  samM82 = m82.length() > 0;
+  samSlotCount = 0;
+  samSlot = -1;
+  if (samM82) {
+    samSlot = (int)samJsonInt(m82, "slot", -1);
+    const String slots = samJsonBlock(m82, "slots");
+    for (int i = 1; i < (int)slots.length() && samSlotCount < SAM_SLOTS; i++) {
+      if (slots[i] != '"') continue;
+      const int e = samStringEnd(slots, i);
+      if (e < 0) break;
+      samSlotName[samSlotCount++] = samUnescape(slots.substring(i + 1, e));
+      i = e;
+    }
+  }
+}
+
+static bool samCan(const char* action) {
+  return samControls.indexOf(String("\"") + action + "\"") >= 0;
+}
+
+// Seconds to the next game right now, or -1 when SAM gave no countdown.
+static long samSecondsLeft() {
+  if (!samActive || samRemaining < 0) return -1;
+  if (samPaused) return samRemaining;
+  const long left = samRemaining - (long)((millis() - samAt) / 1000);
+  return left < 0 ? 0 : left;
+}
+
+static String samClock(long seconds) {
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%ld:%02ld", seconds / 60, seconds % 60);
+  return String(buf);
+}
+
+static uint16_t samColor() {
+  return samCommercial ? THEME_ORANGE : samPaused ? THEME_YELLOW : THEME_GREEN;
+}
+
+// Asks the server again. An answer that is not "unchanged" means the game
+// moved on, which the image-mode state check handles.
+static void samPoll() {
+  samLastPoll = millis();
+  HTTPClient http;
+  http.begin(String("http://") + misterIP + ":8081/status/snapshot?seq=" + String(samSeq));
+  http.setTimeout(2000);
+  http.addHeader("User-Agent", "MiSTer-Monitor");
+  const int code = http.GET();
+  if (code != 200) {
+    http.end();
+    return;
+  }
+  const String body = http.getString();
+  http.end();
+  if (samJsonTrue(body, "unchanged")) samParseSnapshot(body);
+  else                                lastCoreCheck = 0;
+}
+
+// Sends one command about the game on screen. Returns the HTTP code.
+static int samSend(const char* action) {
+  HTTPClient http;
+  http.begin(String("http://") + misterIP + ":8081/control/sam");
+  http.setTimeout(6000);
+  http.addHeader("User-Agent", "MiSTer-Monitor");
+  http.addHeader("Content-Type", "application/json");
+  const String body = String("{\"action\":\"") + action +
+                      "\",\"expected_seq\":" + String(samSeq) +
+                      ",\"game_path\":\"" + samTarget +
+                      "\",\"request_id\":\"" + String(millis(), HEX) + String(esp_random(), HEX) + "\"}";
+  const int code = http.POST(body);
+  http.end();
+  Serial.printf("[SAM] %s -> HTTP %d\n", action, code);
+  return code;
+}
+
+// ---- Footer -----------------------------------------------------------------
+
+bool samButtonVisible() { return samActive && samTarget.length() > 0; }
+
+// Left of the other footer buttons.
+int samButtonX() {
+  return SAM_BTN_RIGHT - SAM_BTN_W - SAM_BTN_STEP * samOtherButtons();
+}
+
+bool samButtonHit(int tx, int ty) {
+  return ty >= SAM_FOOT_Y && samButtonVisible() &&
+         tx >= samButtonX() - SAM_BTN_PAD && tx < samButtonX() + SAM_BTN_W + SAM_BTN_PAD;
+}
+
+const char* samFooterLabel() { return samCommercial ? "AD:  " : "GAME:"; }
+
+String samFooterName(String gameName) {
+  return (samCommercial && samAdTitle.length() > 0) ? samAdTitle : gameName;
+}
+
+// What SAM shows when it is not a game: a TV commercial or the M82 menu. The
+// server gives those as a system with no game.
+static String samBareTitle() {
+  if (currentGame.length() > 0) return String("");
+  if (samCommercial) return samAdTitle.length() > 0 ? samAdTitle : String("TV commercial");
+  if (samM82)        return String("M82 menu");
+  return String("");
+}
+
+static void samPrintCentred(int cx, int y, const String& text, float size) {
+  SAM_LCD.setTextSize(size);
+  SAM_LCD.setCursor(cx - (int)(text.length() * 3 * size), y);
+  SAM_LCD.print(text);
+}
+
+void drawSamButton(bool pressed) {
+  const int bx = samButtonX();
+  const uint16_t bg = pressed ? THEME_WHITE
+                    : samCommercial ? THEME_ORANGE
+                    : samPaused ? THEME_YELLOW : THEME_CYAN;
+  const long left = samSecondsLeft();
+  SAM_LCD.fillRect(bx, SAM_BTN_Y, SAM_BTN_W, SAM_BTN_H, bg);
+  SAM_LCD.setTextWrap(false);
+  SAM_LCD.setTextColor(THEME_BLACK, bg);
+  const String top = samCommercial ? "AD" : samPaused ? "PAUSED" : "SAM";
+  const int ch = (int)(8 * SAM_TXT);
+  if (left < 0) {
+    samPrintCentred(bx + SAM_BTN_W / 2, SAM_BTN_Y + (SAM_BTN_H - ch) / 2, top, SAM_TXT);
+  } else {
+    const int y1 = SAM_BTN_Y + (SAM_BTN_H - 2 * ch - SAM_BTN_GAPV) / 2;
+    samPrintCentred(bx + SAM_BTN_W / 2, y1, top, SAM_TXT);
+    samPrintCentred(bx + SAM_BTN_W / 2, y1 + ch + SAM_BTN_GAPV, samClock(left), SAM_TXT);
+  }
+}
+
+// Time played as a bar across the panel, y = top edge.
+static void samDrawBar(int x, int y, int w, int h) {
+  const long left = samSecondsLeft();
+  if (left < 0 || samGameTimer <= 0) return;
+  long done = (long)w * (samGameTimer - left) / samGameTimer;
+  done = constrain(done, 0L, (long)w);
+  SAM_LCD.fillRect(x, y, (int)done, h, samColor());
+  SAM_LCD.fillRect(x + (int)done, y, w - (int)done, h, THEME_GRAY);
+}
+
+// The marks SAM adds on top of the artwork.
+static void samDrawTag(const char* text, uint16_t bg) {
+  const int w = (int)(strlen(text) * 6 * SAM_TAG_SIZE) + 2 * SAM_TAG_PADX;
+  SAM_LCD.fillRect(SAM_TAG_X, SAM_TAG_Y, w, SAM_TAG_H, bg);
+  SAM_LCD.setTextColor(THEME_BLACK, bg);
+  SAM_LCD.setTextSize(SAM_TAG_SIZE);
+  SAM_LCD.setCursor(SAM_TAG_X + SAM_TAG_PADX, SAM_TAG_Y + (SAM_TAG_H - (int)(8 * SAM_TAG_SIZE)) / 2);
+  SAM_LCD.print(text);
+}
+
+static void samDrawOverlays() {
+  SAM_LCD.setTextWrap(false);
+  if (samCommercial) samDrawTag("TV COMMERCIAL", THEME_ORANGE);
+  else if (samM82)   samDrawTag("M82", THEME_CYAN);
+}
+
+// M82 lineup: one box per game across the bottom of the artwork.
+static void samDrawSlots() {
+  if (!samM82 || samSlotCount == 0) return;
+  const int boxW = SAM_SLOT_W, gap = SAM_SLOT_GAP, top = SAM_SLOT_TOP, boxH = SAM_SLOT_H;
+  const int x0 = (TARGET_WIDTH - (samSlotCount * (boxW + gap) - gap)) / 2;
+  SAM_LCD.fillRect(0, top - SAM_SLOT_CLEAR, TARGET_WIDTH, SAM_FOOT_Y - (top - SAM_SLOT_CLEAR), THEME_BLACK);
+  for (int i = 0; i < samSlotCount; i++) {
+    const int x = x0 + i * (boxW + gap);
+    const bool on = (i == samSlot);
+    const uint16_t bg = on ? THEME_GREEN : THEME_BLACK;
+    const uint16_t fg = on ? THEME_BLACK : SAM_MID_GRAY;
+    SAM_LCD.fillRect(x, top, boxW, boxH, bg);
+    SAM_LCD.drawRect(x, top, boxW, boxH, on ? THEME_GREEN : THEME_GRAY);
+    SAM_LCD.setTextColor(fg, bg);
+    samPrintCentred(x + boxW / 2, top + SAM_SLOT_NUM_DY, String(i + 1), SAM_SLOT_NUM_SIZE);
+    if (SAM_SLOT_NAME_SIZE > 0) {
+      samPrintCentred(x + boxW / 2, top + SAM_SLOT_NAME_DY, samSlotName[i].substring(0, 7), SAM_SLOT_NAME_SIZE);
+    }
+  }
+}
+
+// Called by the footer painters once the band is drawn.
+void samDrawFooterExtras() {
+  if (!samActive) return;
+  samDrawBar(0, SAM_FOOT_Y, TARGET_WIDTH, SAM_BAR_H);
+  samDrawOverlays();
+  samDrawSlots();
+}
+
+// The footer of a system image while SAM shows something that is not a game.
+// False when that is not the case and the normal footer applies.
+bool samDrawBareFooter() {
+  if (!samButtonVisible()) return false;
+  String name = samBareTitle();
+  if (name.length() == 0) return false;
+  if ((int)name.length() > SAM_BARE_CHARS) name = name.substring(0, SAM_BARE_CHARS);
+  SAM_LCD.fillRect(0, SAM_FOOT_Y, TARGET_WIDTH, TARGET_HEIGHT - SAM_FOOT_Y, THEME_BLACK);
+  SAM_LCD.setTextWrap(false);
+  SAM_LCD.setTextSize(SAM_TXT);
+  SAM_LCD.setTextColor(THEME_CYAN, THEME_BLACK);
+  SAM_LCD.setCursor(SAM_LABEL_X, SAM_LABEL_Y);
+  SAM_LCD.print(samCommercial ? "AD:" : "SAM:");
+  SAM_LCD.setTextColor(THEME_YELLOW, THEME_BLACK);
+  SAM_LCD.setCursor(SAM_NAME_X, SAM_LABEL_Y);
+  SAM_LCD.print(name);
+  SAM_LCD.setTextColor(THEME_GREEN, THEME_BLACK);
+  SAM_LCD.setCursor(SAM_HINT_X, SAM_HINT_Y);
+  SAM_LCD.print(samFooterHint(1));
+  drawSamButton();
+  samDrawFooterExtras();
+  return true;
+}
+
+// Kiosk mode with the footer hidden: a bar on the bottom edge and a small tag.
+static void samDrawKiosk() {
+  samDrawOverlays();
+  samDrawBar(0, TARGET_HEIGHT - SAM_BAR_H, TARGET_WIDTH, SAM_BAR_H);
+  const long left = samSecondsLeft();
+  if (left < 0) return;
+  const uint16_t color = samColor();
+  String text = String(samCommercial ? "AD " : "SAM ") + samClock(left);
+  while (text.length() < 8) text += ' ';
+  const int w = (int)(8 * 6 * SAM_TXT) + 2 * SAM_CHIP_PADX;
+  const int h = (int)(8 * SAM_TXT) + 2 * SAM_CHIP_PADY;
+  const int x = TARGET_WIDTH - SAM_CHIP_MARGIN - w, y = TARGET_HEIGHT - SAM_CHIP_MARGIN - h;
+  SAM_LCD.fillRect(x, y, w, h, THEME_BLACK);
+  SAM_LCD.drawRect(x, y, w, h, color);
+  SAM_LCD.setTextWrap(false);
+  SAM_LCD.setTextColor(color, THEME_BLACK);
+  SAM_LCD.setTextSize(SAM_TXT);
+  SAM_LCD.setCursor(x + SAM_CHIP_PADX, y + SAM_CHIP_PADY);
+  SAM_LCD.print(text);
+}
+
+static void samRedrawSlide() {
+  if (showingGameImage && currentGame.length() > 0) showGameSlide();
+  else                                              showCoreImageScreenWithAutoDownload(currentCore);
+}
+
+// What SAM draws over the artwork, and what it changes in the footer: a change
+// in the first needs the slide again, in the second only the band.
+static String samOverlayKey() {
+  return String((int)samActive) + (int)samCommercial + (int)samM82 + "|" + samSlot + "|" + samSlotCount;
+}
+static String samFooterKey() {
+  return String((int)samButtonVisible()) + (int)samPaused + "|" + samAdTitle + "|" + samBareTitle();
+}
+
+// Image mode, every pass: keeps the countdown moving and follows SAM's state.
+void samTick() {
+  static String drawnOverlay = samOverlayKey();
+  static String drawnFooter  = samFooterKey();
+  static long   drawnLeft    = -1;
+
+  if (samActive && millis() - samLastPoll > SAM_POLL_MS) samPoll();
+
+  const String overlay = samOverlayKey(), footer = samFooterKey();
+  if (overlay != drawnOverlay) {
+    drawnOverlay = overlay;
+    drawnFooter  = footer;
+    drawnLeft    = -1;
+    samRedrawSlide();
+    return;
+  }
+  if (footer != drawnFooter) {
+    drawnFooter = footer;
+    drawnLeft   = -1;
+    if (!imageFooterSuppressed()) {
+      repaintImageFooterBand();
+      return;
+    }
+  }
+  if (!samActive) return;
+  const long left = samSecondsLeft();
+  if (left == drawnLeft) return;
+  drawnLeft = left;
+  if (imageFooterSuppressed()) {
+    samDrawKiosk();
+  } else {
+    if (samButtonVisible()) drawSamButton();
+    samDrawBar(0, SAM_FOOT_Y, TARGET_WIDTH, SAM_BAR_H);
+  }
+}
+
+// ---- Control panel ----------------------------------------------------------
+
+static const int SAM_PANEL_BUTTONS = 10;
+enum { SAM_B_PREV, SAM_B_PAUSE, SAM_B_NEXT, SAM_B_PLAY, SAM_B_FAVORITE,
+       SAM_B_IGNORE, SAM_B_MUTE, SAM_B_VOL_DOWN, SAM_B_VOL_UP, SAM_B_CLOSE };
+static const int16_t SAM_PANEL_RECT[SAM_PANEL_BUTTONS][4] = {
+  {6, 42, 98, 50}, {110, 42, 98, 50}, {214, 42, 98, 50},
+  {6, 98, 98, 50}, {110, 98, 98, 50}, {214, 98, 98, 50},
+  {6, 154, 72, 50}, {84, 154, 72, 50}, {162, 154, 72, 50}, {240, 154, 72, 50},
+};
+
+static bool          samConfirming   = false;
+static String        samPanelStatus  = "";
+static String        samPanelTarget  = "";
+static long          samPanelLeft    = -2;
+static unsigned long samPanelTouched = 0;
+
+static const char* samPanelAction(int b) {
+  switch (b) {
+    case SAM_B_PREV:     return "prev";
+    case SAM_B_PAUSE:    return samPaused ? "resume" : "pause";
+    case SAM_B_NEXT:     return "next";
+    case SAM_B_PLAY:     return "play";
+    case SAM_B_FAVORITE: return "favorite";
+    case SAM_B_IGNORE:   return "ignore";
+    case SAM_B_MUTE:     return samMuted ? "unmute" : "mute";
+    case SAM_B_VOL_DOWN: return "volume_down";
+    case SAM_B_VOL_UP:   return "volume_up";
+  }
+  return "";
+}
+
+static const char* samPanelLabel(int b) {
+  switch (b) {
+    case SAM_B_PREV:     return "< BACK";
+    case SAM_B_PAUSE:    return samPaused ? "RESUME" : "PAUSE";
+    case SAM_B_NEXT:     return "NEXT >";
+    case SAM_B_PLAY:     return SAM_SHORT_LABELS ? "PLAY THIS" : "PLAY THIS GAME";
+    case SAM_B_FAVORITE: return "FAVORITE";
+    case SAM_B_IGNORE:   return SAM_SHORT_LABELS ? "IGNORE" : "IGNORE GAME";
+    case SAM_B_MUTE:     return samMuted ? "UNMUTE" : "MUTE";
+    case SAM_B_VOL_DOWN: return "VOL-";
+    case SAM_B_VOL_UP:   return "VOL+";
+  }
+  return "CLOSE";
+}
+
+static uint16_t samPanelButtonColor(int b) {
+  if (b == SAM_B_CLOSE) return THEME_WHITE;
+  if (!samCan(samPanelAction(b))) return THEME_GRAY;
+  switch (b) {
+    case SAM_B_PLAY:     return THEME_GREEN;
+    case SAM_B_FAVORITE: return THEME_YELLOW;
+    case SAM_B_IGNORE:   return THEME_ORANGE;
+    case SAM_B_MUTE: case SAM_B_VOL_DOWN: case SAM_B_VOL_UP: return SAM_MID_GRAY;
+  }
+  return THEME_CYAN;
+}
+
+static void samPanelButton(int x, int y, int w, int h, const char* label, uint16_t bg) {
+  SAM_LCD.fillRect(x, y, w, h, bg);
+  SAM_LCD.setTextColor(THEME_BLACK, bg);
+  samPrintCentred(x + w / 2, y + (h - (int)(8 * SAM_P_BTN_SIZE)) / 2, label, SAM_P_BTN_SIZE);
+}
+
+static void samPanelDrawButton(int b, bool pressed) {
+  samPanelButton(SAM_PANEL_RECT[b][0], SAM_PANEL_RECT[b][1], SAM_PANEL_RECT[b][2],
+                 SAM_PANEL_RECT[b][3], samPanelLabel(b),
+                 pressed ? THEME_WHITE : samPanelButtonColor(b));
+}
+
+static void samPanelDrawClock() {
+  const long left = samSecondsLeft();
+  samPanelLeft = left;
+  String text;
+  if (left >= 0) text = String(samPaused ? "PAUSED " : "NEXT IN ") + samClock(left);
+  while (text.length() < 14) text = " " + text;
+  SAM_LCD.setTextColor(samColor(), THEME_BLACK);
+  SAM_LCD.setTextSize(SAM_TXT);
+  SAM_LCD.setCursor(SAM_P_CLOCK_R - (int)(14 * 6 * SAM_TXT), SAM_P_CLOCK_Y);
+  SAM_LCD.print(text);
+  samDrawBar(SAM_P_BAR_X, SAM_P_BAR_Y, SAM_P_BAR_W, SAM_P_BAR_H);
+}
+
+static void samPanelFrame() {
+  SAM_LCD.fillRect(SAM_P_X, SAM_P_Y, SAM_P_W, SAM_P_H, THEME_BLACK);
+  if (SAM_P_X > 0) {   // a window over the artwork; the small panels take the whole screen
+    SAM_LCD.drawRect(SAM_P_X, SAM_P_Y, SAM_P_W, SAM_P_H, THEME_CYAN);
+    SAM_LCD.drawRect(SAM_P_X + 1, SAM_P_Y + 1, SAM_P_W - 2, SAM_P_H - 2, THEME_CYAN);
+  }
+  SAM_LCD.setTextWrap(false);
+}
+
+static void samPanelDrawName(int y) {
+  String name = currentGame.length() > 0 ? samFooterName(foldForDisplay(currentGame)) : samBareTitle();
+  if ((int)name.length() > SAM_P_NAME_MAX) name = name.substring(0, SAM_P_NAME_MAX);
+  SAM_LCD.setTextColor(THEME_YELLOW, THEME_BLACK);
+  samPrintCentred(TARGET_WIDTH / 2, y, name, SAM_TXT);
+}
+
+static void samPanelDraw() {
+  samPanelFrame();
+  SAM_LCD.setTextColor(THEME_CYAN, THEME_BLACK);
+  SAM_LCD.setTextSize(SAM_P_TITLE_SIZE);
+  SAM_LCD.setCursor(SAM_P_TITLE_X, SAM_P_TITLE_Y);
+  SAM_LCD.print("SUPER ATTRACT MODE");
+  samPanelDrawClock();
+  if (samPanelStatus.length() > 0) {
+    SAM_LCD.setTextColor(THEME_RED, THEME_BLACK);
+    samPrintCentred(TARGET_WIDTH / 2, SAM_P_NAME_Y, samPanelStatus, SAM_TXT);
+  } else {
+    samPanelDrawName(SAM_P_NAME_Y);
+  }
+  for (int b = 0; b < SAM_PANEL_BUTTONS; b++) samPanelDrawButton(b, false);
+  if (SAM_P_VOL_LABEL_X >= 0) {
+    SAM_LCD.setTextColor(THEME_CYAN, THEME_BLACK);
+    SAM_LCD.setTextSize(SAM_TXT);
+    SAM_LCD.setCursor(SAM_P_VOL_LABEL_X, SAM_P_VOL_Y + (SAM_P_VOL_H - (int)(8 * SAM_TXT)) / 2);
+    SAM_LCD.print("VOLUME");
+  }
+  for (int i = 0; i < 7; i++) {
+    SAM_LCD.fillRect(SAM_P_VOL_X + i * SAM_P_VOL_STEP, SAM_P_VOL_Y, SAM_P_VOL_W, SAM_P_VOL_H,
+                     (samVolume >= 0 && i < samVolume) ? THEME_CYAN : THEME_GRAY);
+  }
+}
+
+static void samConfirmDraw() {
+  samPanelFrame();
+  SAM_LCD.setTextColor(THEME_ORANGE, THEME_BLACK);
+  samPrintCentred(TARGET_WIDTH / 2, SAM_C_TITLE_Y, "IGNORE THIS GAME?", SAM_C_TITLE_SIZE);
+  samPanelDrawName(SAM_C_NAME_Y);
+  SAM_LCD.setTextColor(THEME_WHITE, THEME_BLACK);
+  samPrintCentred(TARGET_WIDTH / 2, SAM_C_TEXT_Y, "SAM will not show it again.", SAM_TXT);
+  samPanelButton(SAM_C_YES_X, SAM_C_BTN_Y, SAM_C_BTN_W, SAM_C_BTN_H, "YES, IGNORE IT", THEME_ORANGE);
+  samPanelButton(SAM_C_NO_X, SAM_C_BTN_Y, SAM_C_BTN_W, SAM_C_BTN_H, "CANCEL", THEME_CYAN);
+}
+
+// Back to the image screen. After a command that changes the game the
+// image-mode check runs on the next pass.
+static void samPanelClose(bool stateChanged) {
+  samPanelIsOpen = false;
+  samConfirming  = false;
+  samRedrawSlide();
+  showingCoreImage   = true;
+  coreImageStartTime = millis();
+  lastCoreCheck      = stateChanged ? 0 : millis();
+  lastButtonPress    = millis();
+}
+
+void samPanelOpen() {
+  samPanelIsOpen  = true;
+  samConfirming   = false;
+  samPanelStatus  = "";
+  samPanelTarget  = samTarget;
+  samPanelTouched = millis();
+  samPanelDraw();
+}
+
+// Sends the command of a button and shows what came of it.
+static void samPanelRun(int b) {
+  const int code = samSend(samPanelAction(b));
+  if (code == 200) {
+    if (b == SAM_B_PREV || b == SAM_B_NEXT || b == SAM_B_PLAY || b == SAM_B_IGNORE) {
+      samPanelClose(true);
+      return;
+    }
+    samPanelStatus = (b == SAM_B_FAVORITE) ? "ADDED TO FAVORITES" : "";
+  } else if (code == 409) {
+    samPanelStatus = "SAM REFUSED: THE GAME HAS CHANGED";
+  } else {
+    samPanelStatus = "SAM DID NOT ANSWER";
+  }
+  samPoll();
+  samPanelDraw();
+}
+
+void samPanelLoop() {
+  auto touch = SAM_TOUCH.getDetail();
+  if (touch.wasPressed()) {
+    const int tx = touch.x, ty = touch.y;
+    samPanelTouched = millis();
+    if (samConfirming) {
+      samConfirming = false;
+      if (ty >= SAM_C_BTN_Y && ty < SAM_C_BTN_Y + SAM_C_BTN_H &&
+          tx >= SAM_C_YES_X && tx < SAM_C_YES_X + SAM_C_BTN_W) {
+        playNextButtonSound();
+        samPanelRun(SAM_B_IGNORE);
+      } else {
+        samPanelDraw();
+      }
+      return;
+    }
+    int hit = -1;
+    for (int b = 0; b < SAM_PANEL_BUTTONS; b++) {
+      if (tx >= SAM_PANEL_RECT[b][0] && tx < SAM_PANEL_RECT[b][0] + SAM_PANEL_RECT[b][2] &&
+          ty >= SAM_PANEL_RECT[b][1] && ty < SAM_PANEL_RECT[b][1] + SAM_PANEL_RECT[b][3]) hit = b;
+    }
+    const bool outside = tx < SAM_P_X || tx >= SAM_P_X + SAM_P_W || ty < SAM_P_Y || ty >= SAM_P_Y + SAM_P_H;
+    if (hit == SAM_B_CLOSE || outside) {
+      playNextButtonSound();
+      samPanelClose(false);
+      return;
+    }
+    if (hit >= 0 && samCan(samPanelAction(hit))) {
+      samPanelDrawButton(hit, true);
+      playNextButtonSound();
+      if (hit == SAM_B_IGNORE) {
+        samConfirming = true;
+        samConfirmDraw();
+      } else {
+        samPanelRun(hit);
+      }
+      return;
+    }
+  }
+
+  if (millis() - samLastPoll > SAM_POLL_MS) {
+    const bool wasPaused = samPaused, wasMuted = samMuted;
+    const int  wasVolume = samVolume;
+    const unsigned long was = lastCoreCheck;
+    samPoll();
+    // SAM stopped or moved to another game: what the panel shows is stale.
+    if (!samButtonVisible() || samTarget != samPanelTarget || (lastCoreCheck == 0 && was != 0)) {
+      samPanelClose(true);
+      return;
+    }
+    if (!samConfirming &&
+        (wasPaused != samPaused || wasMuted != samMuted || wasVolume != samVolume)) {
+      samPanelDraw();
+    }
+  }
+  if (!samConfirming && samSecondsLeft() != samPanelLeft) samPanelDrawClock();
+  if (millis() - samPanelTouched > SAM_PANEL_MS) {
+    samPanelClose(false);
+    return;
+  }
+  delay(10);
+}
+
 void loop() {
   Board.update();
   screenshotServer.handleClient();  // Non-blocking screenshot server poll
@@ -4064,6 +4832,13 @@ void loop() {
       }
     }
   }
+  // The SAM panel owns the screen and the touch while it is open; the banners
+  // below wait until it closes.
+  if (samPanelIsOpen) {
+    samPanelLoop();
+    return;
+  }
+
   // Reconnect banner: fire on any OFFLINE -> ONLINE transition, no matter which
   // path restored the link (re-discovery, screensaver refresh, normal polling).
   if (connected && !wasConnected) {
@@ -4125,6 +4900,7 @@ void loop() {
   }
 
   if (showingCoreImage) {
+    samTick();
     // Kiosk mode: the footer stays up for a while after every repaint, then
     // goes dark until the next tap. Timed from the last paint, not from the
     // slide clock, so slide changes and banners each get a dwell.
@@ -4154,6 +4930,17 @@ void loop() {
     if (KIOSK_MODE && !g_imageFooterVisible) {
       Serial.println("Touch detected - restoring footer (kiosk mode)");
       restoreImageFooter();
+      return;
+    }
+
+    // === SAM button: leftmost in the footer, so tested first ===
+    if (samButtonHit(tx, ty)) {
+      Serial.println("SAM button pressed - opening controls");
+      drawSamButton(true);
+      playNextButtonSound();
+      delay(200);
+      samPanelOpen();
+      lastButtonPress = millis();
       return;
     }
 
@@ -6303,6 +7090,7 @@ bool getStateSnapshot() {
 
   String response = http.getString();
   http.end();
+  samParseSnapshot(response);
 
   String newCore = extractStringValue(response, "core");
   String newGame = extractStringValue(response, "game");
