@@ -33,6 +33,7 @@ console and computer games via the MiSTer Remote web application.*
 - **Artwork with no scraping** — game images come from the [MiSTer Artwork Pack](https://github.com/chipster6502/MiSTer_artwork_pack) installed through *Update All* (39 systems, three styles, ready on the MiSTer's SD card), and anything the pack does not cover — core images, games outside it — is fetched on demand from ScreenScraper as you play.
 - **RetroAchievements** — live progress, points and hardcore breakdown, the full trophy list with per-achievement descriptions, and an unlock popup the moment an achievement triggers. View-only on a stock MiSTer; pairs with the [odelot/Main_MiSTer](https://github.com/odelot/Main_MiSTer) RetroAchievements fork to record unlocks.
 - **Game Info panel** — "Now Playing" metadata (year, developer, publisher, genre, players, rating, synopsis) in your preferred language, cached on the SD card.
+- **Game manuals** — on the Tab5 and the Guition, read the manual of the running game full screen, from the PDFs of the [Game Manuals databases](https://github.com/ajgowans) by Moondandy installed through *Update All*.
 - **Reliable load detection** — an event-driven server state machine tells real game loads from OSD navigation and delivers them to the display atomically.
 - **Detection from multiple sources** — recognises games loaded from the OSD, the MiSTer Remote web app, Super Attract Mode (SAM), and front ends such as [Zaparoo Frontend](https://zaparoo.org/docs/frontend/), [Console Mode](https://github.com/Retro-Remake/ConsoleMode_Distribution) and [MisterZine](https://github.com/matijaerceg/misterzine-on-device); auto-discovers the MiSTer on the LAN.
 - **System monitor** — CPU, memory, uptime, storage, network, and USB device panels, with touch navigation.
@@ -267,7 +268,7 @@ Two components work together:
 
 - ~~**RetroAchievements integration** — Show unlocked achievements and progress, building on [odelot/Main_MiSTer](https://github.com/odelot/Main_MiSTer).~~ *(shipped in v2.7.0)*
 - ~~**Enriched game metadata screen** — "Now Playing" view with synopsis, year, publisher, developer, genre.~~ *(shipped: Game Info panel)*
-- **Game Manuals access** — Show manuals for the system or running game from the ⁠Game Manuals Databases by *Moondandy*.
+- ~~**Game Manuals access** — Show the manual of the running game from the Game Manuals databases by *Moondandy*.~~ *(Tab5 and Guition)*
 - **Regional cover comparison** — Show EU/US/JP versions of the same game's artwork.
 - ~~**Multilanguage descriptions** — Info in the user's preferred language via ScreenScraper.~~ *(shipped: `info_lang` in the Game Info panel)*
 
