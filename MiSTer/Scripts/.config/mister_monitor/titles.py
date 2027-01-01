@@ -50,7 +50,14 @@ _TITLE_MAX = 80
 def _clean(text):
     """One line without the characters FAT rejects: the display caches the
     picture under this name."""
-    text = re.sub(r'[/\\:*?<>|"]', '-', str(text or ''))
+    text = str(text or '')
+    # Hi-Fi passes UTF-16 tags on as raw bytes: a broken byte-order mark, then a
+    # NUL beside every Latin letter. Dropping both gives the text back, except
+    # for accented letters, already lost in the file it writes.
+    if '\x00' in text:
+        text = text.replace('\x00', '').replace('\ufffd', '')
+    text = re.sub(r'[\x00-\x1f\x7f]', ' ', text)
+    text = re.sub(r'[/\\:*?<>|"]', '-', text)
     return ' '.join(text.split())[:_TITLE_MAX].rstrip(' .')
 
 
