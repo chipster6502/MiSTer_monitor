@@ -19,6 +19,7 @@ and creating the free ScreenScraper account used for artwork retrieval.
   - [Alternative: MiSTer Downloader drop-in database](#alternative-mister-downloader-drop-in-database)
   - [Alternative: manual install](#alternative-manual-install)
   - [Artwork packs (optional)](#artwork-packs-optional)
+  - [Game manuals (optional, Tab5 and Guition)](#game-manuals-optional-tab5-and-guition)
 - [Display side](#display-side)
   - [Recommended: Quick install (web flasher)](#recommended-quick-install-web-flasher)
     - [Guition JC8012P4A1C](#guition-jc8012p4a1c)
@@ -227,6 +228,28 @@ Nothing changes on the display side: the firmware asks the server first and
 falls back to ScreenScraper on its own. Deselecting a system stops its
 updates but leaves its images on the card; to delete them, highlight the
 system and choose **Uninstall**.
+
+### Game manuals (optional, Tab5 and Guition)
+
+The two large displays can show the manual of the running game. The manuals are
+the PDFs of the Game Manuals databases by **Moondandy**, and nothing is
+downloaded while you play: only the manuals already on the MiSTer are shown.
+
+1. In *Update All*, open **Settings → Extra Content → Game Manuals (EN)**,
+   enable the systems you want and run the update.
+2. Load a game that has a manual. A **MANUAL** button appears at the bottom of
+   the artwork screen, next to GAME INFO.
+3. Tap it to open the manual. Tap the page to show the controls; they hide by
+   themselves.
+
+There is no button when the game has no manual installed. Arcade has no manuals
+database.
+
+The MiSTer draws each page with `mutool` from
+[MuPDF](https://github.com/ArtifexSoftware/mupdf) and `cjpeg` from
+[libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo), which arrive
+with the server through the Downloader. A manual install of the server does not
+include them, so the button never appears there.
 
 ## Display side
 
