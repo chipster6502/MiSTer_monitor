@@ -40,9 +40,9 @@ HIFI_COVER = '/tmp/misterhifi-cover.jpg'
 PROC_DIR = '/proc'
 
 PINEDRA_CORE = 'Pinedra'
-# Its shortcuts name the core 'p_<Title>'. The capital or digit keeps an arcade
-# set name, always lower case, from matching.
-_PINEDRA_RE = re.compile(r'^p_([A-Z0-9].*)$')
+# Its shortcuts name the core 'p_<Title>'. Asking for a capital somewhere keeps
+# an arcade set name, always lower case, from matching.
+_PINEDRA_RE = re.compile(r'^p_(.*[A-Z].*)$')
 
 _TITLE_MAX = 80
 
