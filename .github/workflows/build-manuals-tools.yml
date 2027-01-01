@@ -1,0 +1,119 @@
+name: Build manuals tools
+
+# Static ARM builds of the two programs manuals.py uses to render PDF pages:
+# mutool (MuPDF) and cjpeg (libjpeg-turbo). Run it by hand to rebuild them; with
+# "publish" ticked they go to the Downloader database, whose next build offers
+# them to every MiSTer. A change to this file only builds and tests.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the binaries to MiSTer_monitor_DB'
+        type: boolean
+        default: false
+  push:
+    paths: ['.github/workflows/build-manuals-tools.yml']
+
+permissions:
+  contents: read
+
+env:
+  MUPDF_TAG: 1.27.2
+  JPEG_TAG: 3.2.0
+  CROSS: arm-linux-gnueabihf
+
+jobs:
+  build:
+    # Pinned: the cross packages and their names change between images.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install the cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-$CROSS g++-$CROSS cmake pkg-config qemu-user-static
+
+      - name: Build mutool
+        run: |
+          git clone --depth 1 --branch "$MUPDF_TAG" --recurse-submodules --shallow-submodules \
+            https://github.com/ArtifexSoftware/mupdf.git
+          cd mupdf
+          make -j"$(nproc)" generate
+          # LD must be the real linker: the embedded fonts are linked with it.
+          make -j"$(nproc)" CROSSCOMPILE=yes OS=Linux build=release \
+            CC=$CROSS-gcc CXX=$CROSS-g++ AR=$CROSS-ar LD=$CROSS-ld \
+            HAVE_X11=no HAVE_GLUT=no HAVE_CURL=no HAVE_LIBCRYPTO=no \
+            XLIBS="-static" LDFLAGS="-static" tools
+
+      - name: Build cjpeg
+        run: |
+          git clone --depth 1 --branch "$JPEG_TAG" https://github.com/libjpeg-turbo/libjpeg-turbo.git
+          cd libjpeg-turbo
+          cat > tc.cmake <<TC
+          set(CMAKE_SYSTEM_NAME Linux)
+          set(CMAKE_SYSTEM_PROCESSOR arm)
+          set(CMAKE_C_COMPILER $CROSS-gcc)
+          TC
+          cmake -B b -DCMAKE_TOOLCHAIN_FILE="$PWD/tc.cmake" -DENABLE_SHARED=0 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static"
+          make -C b -j"$(nproc)" cjpeg-static
+
+      - name: Collect
+        run: |
+          mkdir bin
+          cp mupdf/build/release/mutool bin/mutool
+          cp libjpeg-turbo/b/cjpeg-static bin/cjpeg
+          $CROSS-strip bin/mutool bin/cjpeg
+          cat > bin/NOTICE.txt <<TXT
+          mutool  MuPDF $MUPDF_TAG, Artifex Software, GNU AGPL v3 or later
+                  https://github.com/ArtifexSoftware/mupdf/tree/$MUPDF_TAG
+          cjpeg   libjpeg-turbo $JPEG_TAG, IJG and BSD-style licences
+                  https://github.com/libjpeg-turbo/libjpeg-turbo/tree/$JPEG_TAG
+                  This software is based in part on the work of the
+                  Independent JPEG Group.
+          Unmodified sources. Build recipe:
+          https://github.com/${GITHUB_REPOSITORY}/blob/main/.github/workflows/build-manuals-tools.yml
+          TXT
+          file bin/mutool bin/cjpeg
+          ls -l bin
+
+      - name: Render a page as the server does
+        run: |
+          printf '%%%%MediaBox 0 0 400 600\n%%%%Font F Helvetica\nBT /F 40 Tf 40 300 Td (Manual) Tj ET\n' > page.txt
+          qemu-arm-static bin/mutool create -o t.pdf page.txt
+          qemu-arm-static bin/mutool info t.pdf | grep 'Pages: 1'
+          qemu-arm-static bin/mutool draw -q -o t.ppm -h 620 t.pdf 1
+          qemu-arm-static bin/cjpeg -quality 80 -outfile t.jpg t.ppm
+          file t.jpg | grep 'JPEG image data'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manuals-tools-armhf
+          path: bin/
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: chipster6502/MiSTer_monitor_DB
+          ref: main
+          token: ${{ secrets.DB_PUSH_TOKEN }}
+          path: db
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: manuals-tools-armhf
+          path: db/Scripts/.config/mister_monitor/bin
+
+      - name: Commit and push to the DB repo if anything changed
+        working-directory: db
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          chmod +x Scripts/.config/mister_monitor/bin/{mutool,cjpeg}
+          git add Scripts/.config/mister_monitor/bin
+          git diff --cached --quiet && exit 0
+          git commit -m "feat(manuals): mutool ${MUPDF_TAG} and cjpeg ${JPEG_TAG} for the manual reader"
+          git push origin HEAD:main
