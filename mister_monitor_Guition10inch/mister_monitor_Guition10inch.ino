@@ -1554,7 +1554,6 @@ static const unsigned long MANUAL_INFO_RETRY_MS = 30000;
 struct ManualInfo {
   bool available = false;
   long pages     = 0;
-  long resume    = 0;     // 1-based page left open in the MiSTer viewer, 0 = none
   long seq       = -1;    // server state the answer belongs to
 };
 static ManualInfo    manualInfo;
@@ -1604,10 +1603,8 @@ static bool manualFetchInfo() {
   http.end();
   out.available = manualJsonTrue(body, "available");
   out.pages     = manualJsonInt(body, "pages");
-  out.resume    = manualJsonInt(body, "resume_page");
   out.seq       = manualJsonInt(body, "seq");
   if (out.pages <= 0) out.available = false;
-  if (out.resume < 0) out.resume = 0;
   return true;
 }
 
@@ -1627,8 +1624,8 @@ bool manualButtonVisible() {
     manualInfo    = manualFetched;
     manualInfoFor = key;
     manualInfoAt  = millis();
-    Serial.printf("[MANUAL] info: available=%d pages=%ld resume=%ld seq=%ld\n",
-                  manualInfo.available ? 1 : 0, manualInfo.pages, manualInfo.resume, manualInfo.seq);
+    Serial.printf("[MANUAL] info: available=%d pages=%ld seq=%ld\n",
+                  manualInfo.available ? 1 : 0, manualInfo.pages, manualInfo.seq);
   }
   return manualInfo.available;
 }
@@ -4583,11 +4580,7 @@ static bool manualDrawPage() {
   return ok;
 }
 
-static bool manualResumeOffered() {
-  return manualInfo.resume > 1 && manualInfo.resume != manualPage;
-}
-
-// Bar zones (x): PREV < 230 | RESUME 230..520 | label | NEXT 850..1030 | CLOSE >= 1030
+// Bar zones (x): PREV < 230 | label | NEXT 850..1030 | CLOSE >= 1030
 static void manualDrawBar() {
   const int h  = TARGET_HEIGHT - MANUAL_BAR_Y;
   const int ty = MANUAL_BAR_Y + (h - 24) / 2;
@@ -4599,12 +4592,6 @@ static void manualDrawBar() {
   Board.Display.setTextColor(manualPage > 1 ? THEME_WHITE : THEME_GRAY, THEME_BLACK);
   Board.Display.setCursor(40, ty);
   Board.Display.print("< PREV");
-
-  if (manualResumeOffered()) {
-    Board.Display.setTextColor(THEME_CYAN, THEME_BLACK);
-    Board.Display.setCursor(250, ty);
-    Board.Display.print("RESUME P." + String(manualInfo.resume));
-  }
 
   String label = manualStatus.length() > 0
                ? manualStatus
@@ -4662,7 +4649,6 @@ static void manualClose(bool stateChanged) {
   manualIsOpen   = false;
   manualBarShown = false;
   manualStatus   = "";
-  manualInfoFor  = "\x01";   // ask again: the page read on the TV may have moved
   showGameSlide();
   showingCoreImage   = true;
   coreImageStartTime = millis();
@@ -4671,7 +4657,7 @@ static void manualClose(bool stateChanged) {
 }
 
 void manualOpen() {
-  if (manualFetchInfo()) manualInfo = manualFetched;   // page count or TV page may have moved
+  if (manualFetchInfo()) manualInfo = manualFetched;   // the page count may have moved
   if (!manualInfo.available) {
     manualInfoFor = "\x01";
     return;
@@ -4700,10 +4686,9 @@ void manualLoop() {
         manualClose(false);
         return;
       }
-      if (tx < 230)                                manualGoTo(manualPage - 1);
-      else if (tx < 520 && manualResumeOffered())  manualGoTo(manualInfo.resume);
-      else if (tx >= 850)                          manualGoTo(manualPage + 1);
-      else                                         manualHideBar();
+      if (tx < 230)       manualGoTo(manualPage - 1);
+      else if (tx >= 850) manualGoTo(manualPage + 1);
+      else                manualHideBar();
     } else if (tx < TARGET_WIDTH / 3) {
       manualGoTo(manualPage - 1);
     } else if (tx >= TARGET_WIDTH * 2 / 3) {
