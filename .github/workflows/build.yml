@@ -1,0 +1,105 @@
+name: Build firmware
+
+# Compile check only: proves that every board still builds. Nothing is
+# published and no secrets are read, so it is safe to run on pull requests
+# from forks. Releases are built by release.yml.
+on:
+  pull_request:
+    paths:
+      - 'mister_monitor_*/**'
+      - '.github/workflows/build.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mister_monitor_*/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # Keep the cores and FQBNs identical to release.yml: a board that
+      # builds here must build the same way on release day.
+      matrix:
+        include:
+          - name: Tab5
+            sketch: mister_monitor_Tab5
+            core: m5stack:esp32@3.3.7
+            fqbn: m5stack:esp32:m5stack_tab5
+          - name: Guition 10.1 inch
+            sketch: mister_monitor_Guition10inch
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,FlashMode=qio,FlashFreq=80,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+          - name: Guition 10.1 inch (ESP32-P4 v3)
+            sketch: mister_monitor_Guition10inch
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,FlashMode=qio,FlashFreq=80,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+          - name: CYD 2.8 ILI9341
+            sketch: mister_monitor_CYD28R_ILI9341
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=disabled
+          - name: CYD 2.8 ST7789
+            sketch: mister_monitor_CYD28R_ST7789
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=disabled
+          - name: CYD 3.5 capacitive
+            sketch: mister_monitor_CYD35C
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=disabled
+          - name: CYD 3.5 resistive
+            sketch: mister_monitor_CYD35R
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=disabled
+          - name: Waveshare 2.8
+            sketch: mister_monitor_Waveshare28
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup arduino-cli
+        uses: arduino/setup-arduino-cli@v2
+
+      # The core and its toolchain are the slow part of a cold run.
+      - name: Cache core and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-${{ matrix.core }}-libs-v1
+
+      - name: Install core
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls \
+            https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json \
+            https://static-cdn.m5stack.com/resource/arduino/package_m5stack_index.json
+          arduino-cli core update-index
+          arduino-cli core install "${{ matrix.core }}"
+
+      - name: Install libraries
+        run: |
+          arduino-cli lib install "M5Unified" "M5GFX" "JPEGDEC" "PNGdec" "LovyanGFX" "XPT2046_Touchscreen"
+
+      # The sketch includes ss_credentials.h, which is never committed. Empty
+      # values are enough to compile; the image is discarded.
+      - name: Stub ScreenScraper credentials
+        run: |
+          printf '#pragma once\n#define SS_DEV_ID_EMBEDDED   ""\n#define SS_DEV_PASS_EMBEDDED ""\n' \
+            > "${{ matrix.sketch }}/ss_credentials.h"
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" "${{ matrix.sketch }}"
