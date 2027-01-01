@@ -181,7 +181,7 @@ what it shows and how:
 | `image_mode` | `rotate` | `rotate` alternates game artwork and system artwork; `game` and `system` stay on one and never switch; `cycle` stays on the game and alternates its screenshot, title screen and box, all from the artwork packs on the MiSTer (the `<system>_snap` and `<system>_title` pack databases are needed; kinds the pack does not have are skipped). A game with no artwork of its own still falls back to the system image. |
 | `core_image_timeout` | `30000` | How long (ms) each slide stays up in `rotate` mode. |
 | `system_image_timeout` | `0` | A separate dwell (ms) for the system slide. `0` means the same as `core_image_timeout`. |
-| `info_in_rotation` | `false` | Adds the GAME INFO panel to the rotation as a third slide: game image → game info → system image. No effect with `image_mode=game` or `system`. |
+| `info_in_rotation` | `false` | Adds the GAME INFO panel to the rotation as a third slide: game image → game info → system image. Only in `image_mode=rotate`. |
 | `image_upscale` | `false` | Grows artwork that is smaller than the display area until it fills it, aspect preserved. |
 | `image_upscale_max` | `2.5` | Ceiling on that growth, as a multiplier (1.0–2.875). |
 | `screenshot_scaling` | `fill` | How screenshots and title screens fill the display area. `fill` always fills it: smaller images grow with a sharp bilinear scale (crisp pixels, slight softening on some edges), larger ones shrink by averaging. `integer` grows only by whole multiples, every pixel square, so images can stay small where the area is not quite twice their size. Box art is not affected. |
