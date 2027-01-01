@@ -22,6 +22,8 @@ TARGETS = [
      b'#define FIRMWARE_VERSION "%s"'),
     ("mister_monitor_Waveshare28/mister_monitor_Waveshare28.ino",
      b'#define FIRMWARE_VERSION "%s"'),
+    ("mister_monitor_M5StackCore/mister_monitor_M5StackCore.ino",
+     b'#define FIRMWARE_VERSION "%s"'),
     ("MiSTer/Scripts/.config/mister_monitor/mister_status_server.py",
      b'SERVER_VERSION = "%s"'),
 ]

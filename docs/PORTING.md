@@ -90,7 +90,7 @@ JPEG handling, ScreenScraper integration — stays as-is.
 | 8048S050C-I (5") | ESP32-S3 | 800x480 ST7262 RGB | GT911 cap. | Tab5 | Planned |
 | Guition JC8012P4A1C (10.1") | ESP32-P4 + C6 | 800x1280 IPS MIPI-DSI | GSL3680 cap. | Tab5 | Stable |
 | Waveshare ESP32-S3-Touch-LCD-2.8 V2 | ESP32-S3 | 320x240 ST7789 | CST3530 cap. | CYD28R_ST7789 | Beta (touch untested) |
-| M5Stack Core Basic gen.1 + M5GO Bottom | ESP32 | 320x240 ILI9342C | 3 physical buttons A/B/C | CYD28R_ILI9341 | Beta (untested) |
+| M5Stack Core Basic gen.1 + M5GO Bottom | ESP32 | 320x240 ILI9342C | 3 physical buttons A/B/C | CYD28R_ILI9341 | Beta (artwork download and OTA untested) |
 
 ## Build settings
 

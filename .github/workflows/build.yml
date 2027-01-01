@@ -64,6 +64,10 @@ jobs:
             sketch: mister_monitor_Waveshare28
             core: esp32:esp32@3.3.12
             fqbn: esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+          - name: M5Stack Core
+            sketch: mister_monitor_M5StackCore
+            core: esp32:esp32@3.3.12
+            fqbn: esp32:esp32:m5stack_core:FlashSize=16M,PartitionScheme=custom,FlashMode=qio
 
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +95,7 @@ jobs:
 
       - name: Install libraries
         run: |
-          arduino-cli lib install "M5Unified" "M5GFX" "JPEGDEC" "PNGdec" "LovyanGFX" "XPT2046_Touchscreen"
+          arduino-cli lib install "M5Unified" "M5GFX" "JPEGDEC" "PNGdec" "LovyanGFX" "XPT2046_Touchscreen" "Adafruit NeoPixel"
 
       # The sketch includes ss_credentials.h, which is never committed. Empty
       # values are enough to compile; the image is discarded.
