@@ -11,6 +11,7 @@ game artwork, system information, storage status, and network details in real ti
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [3D-printable stands](#3d-printable-stands)
+- [Community ports and builds](#community-ports-and-builds)
 - [Architecture](#architecture)
 - [M5Stack Tab5 screenshots](#m5stack-tab5-screenshots-1280x720)
 - [Cheap Yellow Display screenshots](#28-cheap-yellow-display-cyd-screenshots-320x240)
@@ -183,6 +184,20 @@ are linked from their authors' pages.
   by [enimatek-nl](https://makerworld.com/en/@enimateknl). Made for the
   xtouch printer display, which runs on the same 2.8" board; this remix
   fits the newer two-port version and widens the opening for its SD slot.
+
+## Community ports and builds
+
+Projects by other people that build on MiSTer Monitor. Each one is maintained
+by its author: please report problems there.
+
+| Project | Author | What it is |
+|---|---|---|
+| [Build your own MiSTer Monitor in a Maclock](https://rickvansoest.nl/mister-monitor-guide.html) | Rick van Soest | Illustrated step-by-step guide to fit the Waveshare 2.8" display inside a miniature Macintosh clock. |
+| [MiSTer Monitor for Echo Show](https://github.com/mrchrisster/MiSTer_Monitor_EchoShow) | mrchrisster | Android client for an Amazon Echo Show 5 running LineageOS, with a countdown and controls for Super Attract Mode. |
+| [MiSTer Companion](https://github.com/Anime0t4ku/mister-companion) | Anime0t4ku | Desktop app for managing a MiSTer. Its Remote Display shows what MiSTer Monitor is showing, on your computer. |
+
+Built something on top of MiSTer Monitor? Open an issue and it can be listed
+here.
 
 ## Architecture
 
