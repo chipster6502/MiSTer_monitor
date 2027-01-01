@@ -66,7 +66,13 @@ pages, so most rendering code is identical between targets.
    and a flasher manifest, plus its button on `docs/flasher/index.html`.
    Give it a folder under `SD_card_content/` with its `config.ini` and
    assets.
-6. Add a row to the Supported Hardware table below.
+6. **Add the board to the build check and the version tool**: an entry
+   with the same core and FQBN in the matrix of
+   `.github/workflows/build.yml`, which compiles every board on each pull
+   request, and a line for its `.ino` in
+   `tools/bump_firmware_version.py`, so a release bumps its version with
+   the others.
+7. Add a row to the Supported Hardware table below.
 
 That’s the essence. Everything else — the `Board` facade, the
 `ScaledDisplay` wrapper, monitor page rendering, server protocol,
