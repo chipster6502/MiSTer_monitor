@@ -58,6 +58,15 @@ try:
 except Exception as _man_e:
     _MANUALS_AVAILABLE = False
     print(f"ℹ️ manuals not loaded ({_man_e}); /manuals/* disabled")
+
+# Titles that are not a ROM (optional sibling module): same fallback as above.
+try:
+    from titles import supplied_title
+except Exception as _tit_e:
+    print(f"ℹ️ titles not loaded ({_tit_e}); server-supplied titles disabled")
+
+    def supplied_title(corename):
+        return None
 import queue
 
 def _load_names_txt():
@@ -512,6 +521,7 @@ _state = {
     'snap_seq':          -1,
     'title_path':        '',       # same pair for the title-screen pack
     'title_seq':         -1,
+    'art_source':        '',       # 'server' = title and images come from here, never from ScreenScraper
     'game':              '',       # game name (filename without extension)
     'game_path':         '',       # absolute path to ROM file
     'is_arcade':         False,    # True if current core is arcade
@@ -519,7 +529,7 @@ _state = {
     'rom_details_stale': True,     # True = needs refresh on next request
     'seq':               0,        # monotonic generation counter — bumps on every REAL identity change
     'updated_at':        0.0,      # epoch of last committed change
-    'last_event':        'boot',   # 'boot' | 'load' | 'core' | 'menu' | 'sam'
+    'last_event':        'boot',   # 'boot' | 'load' | 'core' | 'menu' | 'sam' | 'title'
 }
 
 # Raw CORENAME at the last evaluation: a core change must always bypass the
@@ -612,15 +622,21 @@ def _neogeo_cart_or_cd(game_path):
     return 'Neo-Geo'
 
 
-def _identity_changed(core, game, game_path, is_arcade):
-    """Caller holds _state_lock."""
-    return (_state['core']      != core or
+def _identity_changed(core, game, game_path, is_arcade, images=None):
+    """Caller holds _state_lock. A supplied title counts its image as part of
+    the identity: a cover can arrive after its title, and the display only asks
+    again when seq moves."""
+    return (_state['art_source'] != ('' if images is None else 'server') or
+            (images is not None and
+             any(_state[m + '_path'] != p for m, p in images.items())) or
+            _state['core']      != core or
             _state['game']      != game or
             _state['game_path'] != game_path or
             _state['is_arcade'] != is_arcade)
 
 
-def _commit_state(core, game, game_path, is_arcade, event, core_raw='', game_system=''):
+def _commit_state(core, game, game_path, is_arcade, event, core_raw='', game_system='',
+                  images=None):
     """
     Atomically commits a derived state. Bumps 'seq' and invalidates the
     rom-details cache ONLY when the identity actually changed.
@@ -632,9 +648,12 @@ def _commit_state(core, game, game_path, is_arcade, event, core_raw='', game_sys
     window of a few hundred ms (three index.tsv loads) in which /media/artwork
     answered 404 for an image the pack has, and the display settled for the
     screenshot further down its media order.
+
+    images ({media: path}) marks a title supplied by the server itself, which
+    has no pack system to resolve.
     """
     with _state_lock:
-        changed = _identity_changed(core, game, game_path, is_arcade)
+        changed = _identity_changed(core, game, game_path, is_arcade, images)
         # Refreshed even when the identity did not change, and kept OUT of
         # 'changed': a raw-only flip must not bump seq nor wipe rom_details.
         _state['core_raw'] = core_raw
@@ -647,10 +666,12 @@ def _commit_state(core, game, game_path, is_arcade, event, core_raw='', game_sys
         return False
 
     # Disk work outside the lock: index.tsv loads, one per media kind.
-    paths = _pack_paths_for_state(game_path, is_arcade, game_system, core)
+    paths = (images if images is not None else
+             _pack_paths_for_state(game_path, is_arcade, game_system, core))
 
     with _state_lock:
-        if _identity_changed(core, game, game_path, is_arcade):
+        if _identity_changed(core, game, game_path, is_arcade, images):
+            _state['art_source']        = '' if images is None else 'server'
             _state['core']              = core
             _state['system_name']       = core
             _state['game']              = game
@@ -1784,6 +1805,49 @@ def _pack_paths_for_state(game_path, is_arcade, game_system, core):
     return paths
 
 
+def _supplied_images(title):
+    """{media: path or ''} for a title from titles.py: the provider's own cover
+    first, then an installed pack folder named after the provider."""
+    images = dict.fromkeys(_PACK_MEDIA, '')
+    try:
+        if title['game']:
+            for media in _PACK_MEDIA:
+                images[media] = _pack_lookup_any(
+                    [title['core']], title['game'], '', '', media)[0]
+    except Exception as e:
+        print("\u26a0\ufe0f supplied title image lookup failed: %s" % e)
+    if title['cover']:
+        images['artwork'] = title['cover']
+    return images
+
+
+def _supplied_rom_details():
+    """rom-details of a server-supplied title, or None for a normal game. There
+    is no file behind it, so the answer is immediate and final."""
+    with _state_lock:
+        if _state['art_source'] != 'server':
+            return None
+        game = _state['game']
+        seq = _state['seq']
+        system = _state['core']
+        paths = {m: _state[m + '_path'] for m in _PACK_MEDIA}
+    result = {
+        "filename": "", "size": 0, "crc32": "", "md5": "", "sha1": "",
+        "path": "", "available": False,
+        "error": "No ROM: title supplied by the server",
+        "detection_method": "server_title",
+        "timestamp": int(time.time()),
+        "search_name": game, "no_hash": True, "container_image": False,
+        "ss_romnom": "", "name_search_hint": False, "no_rom_on_disk": True,
+        "artwork_system": system, "seq": seq,
+    }
+    for media, path in paths.items():
+        result[media + '_local'] = bool(path)
+        result[media + '_key'] = game if path else ''
+        result[media + '_etag'] = _pack_etag(path) if path else ''
+    return result
+
+
 def _pack_annotate(result):
     """Adds <media>_local / <media>_key / <media>_etag for every pack kind, plus
     artwork_system, to a rom-details result, and caches the resolved paths for
@@ -2239,6 +2303,19 @@ def _update_state():
                           is_arcade=False, event='sam', core_raw=sam_core_raw)
             return
 
+    # --- Titles without a ROM ---
+    # Also before the guard: their programs start and stop without writing any
+    # of the breadcrumbs it reads.
+    supplied = supplied_title(corename)
+    if supplied:
+        _last_evaluated_corename = corename
+        _commit_state(supplied['core'], supplied['game'], '', is_arcade=False,
+                      event='title', core_raw=corename,
+                      images=_supplied_images(supplied))
+        return
+    with _state_lock:
+        supplied_ended = (_state['art_source'] == 'server')
+
     fs_ns = _get_mtime_ns('/tmp/FILESELECT')
     cp_ns = _get_mtime_ns('/tmp/CURRENTPATH')
     ag_ns = _get_mtime_ns('/tmp/ACTIVEGAME')
@@ -2246,7 +2323,7 @@ def _update_state():
     _NAV_COUPLING_MS = 50.0
     delta_ms = abs(fs_ns - cp_ns) / 1e6
 
-    core_changed      = (corename != _last_evaluated_corename)
+    core_changed      = (corename != _last_evaluated_corename or supplied_ended)
     activegame_recent = (time.time_ns() - ag_ns) <= 3_000_000_000  # explicit launch (Remote/Zaparoo)
 
     # Timing cannot separate navigation from launch here, but content can:
@@ -2667,6 +2744,7 @@ def _update_state():
 
 _SETTLE_SECONDS      = 0.4   # quiet time after the last event before evaluating
 _SAFETY_POLL_SECONDS = 15.0  # idle re-check; heals watcher restarts / lost events
+_TITLE_POLL_SECONDS  = 3.0   # idle re-check of titles that leave no breadcrumb
 
 _event_queue = queue.Queue()
 
@@ -2700,6 +2778,16 @@ def _watcher_thread():
         print("🔄 Watcher thread restarting...")
         time.sleep(1)
 
+def _supplied_title_moved():
+    """True when a title without a ROM started, changed or ended."""
+    title = supplied_title(_read_file('/tmp/CORENAME'))
+    images = _supplied_images(title) if title else None
+    with _state_lock:
+        if not title:
+            return _state['art_source'] == 'server'
+        return _identity_changed(title['core'], title['game'], '', False, images)
+
+
 def _evaluator_thread():
     """
     Consumes events and calls _update_state() exactly once per settled burst, so
@@ -2711,8 +2799,9 @@ def _evaluator_thread():
     pending = False
     last_evaluated_fs_ns  = 0
     last_evaluated_sam_ns = 0
+    next_safety_poll = time.monotonic() + _SAFETY_POLL_SECONDS
     while True:
-        timeout = _SETTLE_SECONDS if pending else _SAFETY_POLL_SECONDS
+        timeout = _SETTLE_SECONDS if pending else _TITLE_POLL_SECONDS
         try:
             _event_queue.get(timeout=timeout)
             pending = True          # burst open/extended — wait for quiet
@@ -2725,7 +2814,10 @@ def _evaluator_thread():
             _update_state()
             last_evaluated_fs_ns  = _get_mtime_ns('/tmp/FILESELECT')
             last_evaluated_sam_ns = _get_mtime_ns('/tmp/SAM_Games.log')
-        else:
+        elif not _sam_is_current() and _supplied_title_moved():
+            _update_state()
+        elif time.monotonic() >= next_safety_poll:
+            next_safety_poll = time.monotonic() + _SAFETY_POLL_SECONDS
             # Idle safety net: FILESELECT or SAM_Games.log moved but was never
             # evaluated. SAM matters here because a same-core hop touches ONLY
             # the log.
@@ -2987,6 +3079,7 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
                 'core_raw':          _state['core_raw'],
                 'system_name':       _state['system_name'],
                 'game_system':       _state['game_system'],
+                'art_source':        _state['art_source'],
                 'game':              _state['game'],
                 'game_path':         _state['game_path'],
                 'is_arcade':         _state['is_arcade'],
@@ -3426,6 +3519,10 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
         """
         print(f"[{time.strftime('%H:%M:%S')}] Getting ROM details...")
 
+        supplied = _supplied_rom_details()
+        if supplied is not None:
+            return supplied
+
         with _state_lock:
             stale        = _state['rom_details_stale']
             cached       = _state['rom_details']
@@ -3501,6 +3598,9 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
         RESCAN GAME works even when FILESELECT timestamps are stale.
         """
         print("🔄 === FORCED ROM DETAILS (bypass timestamp check) ===")
+        supplied = _supplied_rom_details()
+        if supplied is not None:
+            return supplied
         try:
             with _state_lock:
                 seq_at_start = _state['seq']
