@@ -27,9 +27,10 @@ jobs:
 
       - name: Mirror MiSTer/Scripts/ into the DB repo's Scripts/
         run: |
-          # firmware/ is written by release.yml from the compiled images and
-          # has no counterpart in this repo, so --delete must leave it alone.
-          rsync -a --delete --exclude 'firmware/' \
+          # firmware/ is written by release.yml and bin/ by
+          # build-manuals-tools.yml. Neither has a counterpart in this repo, so
+          # --delete must leave them alone.
+          rsync -a --delete --exclude 'firmware/' --exclude 'bin/' \
             source/MiSTer/Scripts/ \
             db/Scripts/
 
