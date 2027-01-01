@@ -67,6 +67,15 @@ except Exception as _tit_e:
 
     def supplied_title(corename):
         return None
+
+# Super Attract Mode bridge (optional sibling module): same fallback as above.
+try:
+    from sam import (sam_block, sam_owner, sam_allowed, sam_command,
+                     MAX_REQUEST as _SAM_MAX_REQUEST)
+    _SAM_AVAILABLE = True
+except Exception as _sam_e:
+    _SAM_AVAILABLE = False
+    print(f"ℹ️ sam not loaded ({_sam_e}); SAM countdown and controls disabled")
 import queue
 
 def _load_names_txt():
@@ -2298,6 +2307,14 @@ def _update_state():
         if sam_active and sam_core_raw:
             corename = _read_file('/tmp/CORENAME')
             _last_evaluated_corename = corename
+            # Some log entries carry only a title. SAM itself knows the file,
+            # as long as it still reports that same core and game.
+            if not sam_path and _SAM_AVAILABLE:
+                owner = sam_owner()
+                if (owner and owner['game'] == sam_game
+                        and owner['core'].lower() == sam_core_raw.lower()
+                        and _sam_looks_like_path(owner['path'])):
+                    sam_path = owner['path']
             print(f"🎮 SAM active — core='{sam_core_friendly}' game='{sam_game}'")
             _commit_state(sam_core_friendly, sam_game, sam_path,
                           is_arcade=False, event='sam', core_raw=sam_core_raw)
@@ -3027,7 +3044,10 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
             known_seq = parse_qs(parsed_path.query).get('seq', [None])[0]
             snap = self.get_state_snapshot()
             if known_seq is not None and known_seq == str(snap['seq']):
-                self.send_json_response({'seq': snap['seq'], 'unchanged': True})
+                # SAM's countdown and pause move without the game changing.
+                self.send_json_response({'seq': snap['seq'], 'unchanged': True,
+                                         'sam': snap['sam'],
+                                         'timestamp': snap['timestamp']})
             else:
                 self.send_json_response(snap)
         elif path == '/status/all':
@@ -3049,6 +3069,43 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
             self.send_json_response(status)
         else:
             self.send_error_response(404, 'Endpoint not found')
+
+    def do_POST(self):
+        """POST /control/sam: one command for Super Attract Mode, as JSON
+        {"action", "expected_seq", "game_path", "request_id"}. expected_seq and
+        game_path name the game the user was looking at; when SAM has moved on
+        the command is refused instead of landing on another game."""
+        if urlparse(self.path).path != '/control/sam':
+            self.send_error_response(404, 'Endpoint not found')
+            return
+        if not _SAM_AVAILABLE:
+            self.send_control_response(501, {'ok': False, 'error': 'SAM bridge not installed'})
+            return
+        if not sam_allowed(self.client_address[0], self.headers.get('Origin')):
+            self.send_control_response(403, {'ok': False, 'error': 'SAM controls are for the local network only'})
+            return
+        try:
+            length = int(self.headers.get('Content-Length', ''))
+            if not 0 < length <= _SAM_MAX_REQUEST:
+                raise ValueError
+            request = json.loads(self.rfile.read(length).decode('utf-8'))
+        except (ValueError, UnicodeDecodeError):
+            self.send_control_response(400, {'ok': False, 'error': 'Malformed request'})
+            return
+        with _state_lock:
+            seq = _state['seq']
+        code, body = sam_command(request, seq)
+        print("🎮 SAM command %r -> %d" % (
+            request.get('action') if isinstance(request, dict) else None, code))
+        self.send_control_response(code, body)
+
+    def send_control_response(self, code, data):
+        body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     # ========== OPTIMIZED CORE FUNCTIONS ==========
     
@@ -3072,6 +3129,15 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
         /status/rom/details, which can take minutes for large CHDs.
         """
         with _state_lock:
+            by_sam = (_state['last_event'] == 'sam')
+        # Asked outside the lock: it may wait on SAM's socket.
+        if _SAM_AVAILABLE:
+            sam = sam_block(by_sam)
+        else:
+            sam = {'active': by_sam, 'mode': 'attract' if by_sam else 'off',
+                   'gametimer': 0, 'next_game_at': None, 'controls': [],
+                   'paused': False}
+        with _state_lock:
             return {
                 'seq':               _state['seq'],
                 'server_version':    SERVER_VERSION,
@@ -3087,6 +3153,7 @@ class MiSTerStatusHandler(BaseHTTPRequestHandler):
                 'rom_details':       _state['rom_details'],
                 'last_event':        _state['last_event'],
                 'updated_at':        _state['updated_at'],
+                'sam':               sam,
                 'timestamp':         int(time.time()),
             }
         
@@ -4825,6 +4892,7 @@ if __name__ == '__main__':
         print("  /status/retroachievements/event - unlock counter micro-poll")
         print("  /status/retroachievements/achievements - trophy list (?page=N&per=M)")
         print("  /status/snapshot - atomic identity snapshot (?seq=N)")
+        print("  /control/sam - command for Super Attract Mode (POST)")
         print("  /manuals/page - manual page as JPEG (?n=N&h=H&w=W&q=Q)")
         print("")
         server.serve_forever()
