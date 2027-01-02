@@ -125,6 +125,29 @@ def _is_commercial(data):
             or str(data.get('system') or '').endswith(' commercial'))
 
 
+def sam_commercial_system():
+    """The system a TV commercial on screen advertises, as its core key
+    ('SNES'), or '' when SAM is not playing one. SAM names its videos
+    '<system>-<title>'."""
+    data = _status()
+    if not data or not data.get('active') or not _is_commercial(data):
+        return ''
+    name = os.path.basename(str(data.get('path') or ''))
+    key, dash, _ = name.partition('-')
+    if dash and re.match(r'^[A-Za-z0-9_]{1,24}$', key.strip()):
+        return key.strip()
+    system = str(data.get('system') or '')
+    if system.endswith(' commercial'):
+        system = system[:-len(' commercial')]
+    return system
+
+
+def sam_is_m82_menu(game):
+    """True for the M82 menu ROM, which SAM shows between two games of the
+    lineup: it is a screen of the kiosk, not a game."""
+    return _M82_KIOSK in (game or '').lower()
+
+
 def _game_timer():
     """Seconds SAM gives each game, from its state file; 0 when unknown."""
     try:
@@ -162,7 +185,7 @@ def _m82(data):
     except OSError:
         slots = []
     game = str(data.get('game') or '')
-    kiosk = _M82_KIOSK in game.lower()
+    kiosk = sam_is_m82_menu(game)
     if kiosk:
         previous = _m82_slot(slots, str(data.get('prev_game') or ''))
         slot = (previous + 1) % len(slots) if slots and previous >= 0 else -1
@@ -210,9 +233,13 @@ def sam_block(fallback_active=False):
                  paused=paused, muted=muted, target=target,
                  gametimer=_game_timer() or remaining)
     if target:
-        block['controls'] = ['next', 'prev', 'play', 'ignore', 'favorite',
-                             'resume' if paused else 'pause',
-                             'unmute' if muted else 'mute']
+        # A commercial or the M82 menu is not a game to keep, ignore or save.
+        screen = _is_commercial(data) or (mode == 'm82' and sam_is_m82_menu(
+            str(data.get('game') or '')))
+        block['controls'] = (['next', 'prev']
+                             + ([] if screen else ['play', 'ignore', 'favorite'])
+                             + ['resume' if paused else 'pause',
+                                'unmute' if muted else 'mute'])
         volume = data.get('volume')
         if type(volume) is int and 0 <= volume <= 7:
             block['controls'] += ['volume_down', 'volume_up']

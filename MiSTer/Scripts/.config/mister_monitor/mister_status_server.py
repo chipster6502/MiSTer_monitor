@@ -71,6 +71,7 @@ except Exception as _tit_e:
 # Super Attract Mode bridge (optional sibling module): same fallback as above.
 try:
     from sam import (sam_block, sam_owner, sam_allowed, sam_command,
+                     sam_commercial_system, sam_is_m82_menu,
                      MAX_REQUEST as _SAM_MAX_REQUEST)
     _SAM_AVAILABLE = True
 except Exception as _sam_e:
@@ -1814,6 +1815,21 @@ def _pack_paths_for_state(game_path, is_arcade, game_system, core):
     return paths
 
 
+def _supplied(corename):
+    """A title that is not a ROM: one from titles.py, or the system a TV
+    commercial of SAM advertises, which shows as that system with no game."""
+    title = supplied_title(corename)
+    if title or not _SAM_AVAILABLE:
+        return title
+    key = sam_commercial_system()
+    if not key:
+        return None
+    core = (CORE_NAME_MAPPING.get(key) or
+            CORE_NAME_MAPPING_LOWER.get(key.lower()) or key)
+    return {'core': CORE_NAME_MAPPING.get(core, core), 'game': '', 'cover': '',
+            'core_raw': key}
+
+
 def _supplied_images(title):
     """{media: path or ''} for a title from titles.py: the provider's own cover
     first, then an installed pack folder named after the provider."""
@@ -2315,6 +2331,10 @@ def _update_state():
                         and owner['core'].lower() == sam_core_raw.lower()
                         and _sam_looks_like_path(owner['path'])):
                     sam_path = owner['path']
+            # The M82 menu between two games is a screen of the kiosk: the
+            # system shows, with no game to look up.
+            if _SAM_AVAILABLE and sam_is_m82_menu(sam_game):
+                sam_game, sam_path = '', ''
             print(f"🎮 SAM active — core='{sam_core_friendly}' game='{sam_game}'")
             _commit_state(sam_core_friendly, sam_game, sam_path,
                           is_arcade=False, event='sam', core_raw=sam_core_raw)
@@ -2323,11 +2343,11 @@ def _update_state():
     # --- Titles without a ROM ---
     # Also before the guard: their programs start and stop without writing any
     # of the breadcrumbs it reads.
-    supplied = supplied_title(corename)
+    supplied = _supplied(corename)
     if supplied:
         _last_evaluated_corename = corename
         _commit_state(supplied['core'], supplied['game'], '', is_arcade=False,
-                      event='title', core_raw=corename,
+                      event='title', core_raw=supplied.get('core_raw', corename),
                       images=_supplied_images(supplied))
         return
     with _state_lock:
@@ -2797,7 +2817,7 @@ def _watcher_thread():
 
 def _supplied_title_moved():
     """True when a title without a ROM started, changed or ended."""
-    title = supplied_title(_read_file('/tmp/CORENAME'))
+    title = _supplied(_read_file('/tmp/CORENAME'))
     images = _supplied_images(title) if title else None
     with _state_lock:
         if not title:
